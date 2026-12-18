@@ -235,10 +235,15 @@ func (gw *VMGateway) initNetstack() error {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4},
 	})
-	ep := channel.New(2048, 1500, "")
+	ep := channel.New(4096, 1500, "")
 	if err := s.CreateNIC(nicID, ep); err != nil {
 		return fmt.Errorf("create netstack NIC: %s", err)
 	}
+	// 开启 gVisor TCP SACK 与自动接收缓冲调节，提升 200-400ms 高 BDP 代理链路的吞吐与尾延迟表现
+	sack := tcpip.TCPSACKEnabled(true)
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack)
+	modRecv := tcpip.TCPModerateReceiveBufferOption(true)
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &modRecv)
 	if err := s.AddProtocolAddress(nicID, tcpip.ProtocolAddress{
 		Protocol: ipv4.ProtocolNumber,
 		AddressWithPrefix: tcpip.AddressWithPrefix{
@@ -261,8 +266,8 @@ func (gw *VMGateway) initNetstack() error {
 		},
 	})
 
-	// TCP 透明转发器：拦截所有 VM 发起的 TCP 连接
-	tcpFwd := tcp.NewForwarder(s, 0, 1024, gw.handleTCPForward)
+	// TCP 透明转发器：拦截所有 VM 发起的 TCP 连接（2MB 接收窗口适配高延迟代理链路）
+	tcpFwd := tcp.NewForwarder(s, 2*1024*1024, 1024, gw.handleTCPForward)
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpFwd.HandlePacket)
 
 	// UDP 透明转发器：10.88.0.1:53 走远端代理 DNS，其他未代理 UDP 阻断以防 WebRTC/QUIC 泄漏
@@ -285,6 +290,9 @@ func (gw *VMGateway) acceptQEMULoop() {
 				continue
 			}
 		}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
 		gw.qemuConnMu.Lock()
 		if gw.qemuConn != nil {
 			_ = gw.qemuConn.Close()
@@ -297,16 +305,18 @@ func (gw *VMGateway) acceptQEMULoop() {
 }
 
 func (gw *VMGateway) writeQEMUFrame(frame []byte) {
+	pkt := make([]byte, 4+len(frame))
+	binary.BigEndian.PutUint32(pkt[0:4], uint32(len(frame)))
+	copy(pkt[4:], frame)
+
 	gw.qemuConnMu.Lock()
 	conn := gw.qemuConn
 	if conn == nil {
 		gw.qemuConnMu.Unlock()
 		return
 	}
-	var lenHdr [4]byte
-	binary.BigEndian.PutUint32(lenHdr[:], uint32(len(frame)))
-	_, _ = conn.Write(lenHdr[:])
-	_, _ = conn.Write(frame)
+	// 单次 Write 发送 [4B长度头+帧体]，避免 Windows loopback 上拆包触发 Delayed-ACK
+	_, _ = conn.Write(pkt)
 	gw.qemuConnMu.Unlock()
 }
 
@@ -599,6 +609,9 @@ func (gw *VMGateway) serveHostForward(ln net.Listener, guestPort uint16) {
 		c, err := ln.Accept()
 		if err != nil {
 			return
+		}
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
 		}
 		go func(hostConn net.Conn) {
 			defer hostConn.Close()

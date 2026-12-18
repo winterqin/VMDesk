@@ -28,6 +28,9 @@ func BridgeWebSocket(w http.ResponseWriter, r *http.Request, primaryPort, fallba
 	if primaryPort > 0 {
 		tcpConn, err = net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", primaryPort), 1200*time.Millisecond)
 		if err == nil {
+			if tc, ok := tcpConn.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+			}
 			// 验证 VNC 确实处于活跃监听且有 RFB 握手，避免 QEMU hostfwd 接受 TCP 后立刻 EOF
 			_ = tcpConn.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
 			banner := make([]byte, 12)
@@ -49,6 +52,9 @@ func BridgeWebSocket(w http.ResponseWriter, r *http.Request, primaryPort, fallba
 		if err != nil {
 			http.Error(w, fmt.Sprintf("vnc target unavailable: %v", err), http.StatusBadGateway)
 			return
+		}
+		if tc, ok := tcpConn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
 		}
 		serveWithBanner(w, r, tcpConn, nil)
 		return

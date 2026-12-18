@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,12 +25,18 @@ type Runner struct {
 	vmName     string
 	mode       string // system | direct | relay
 	killSwitch bool
+	blockIPv6  bool
 	socksPort  int
 	configPath string
 	cmd        *exec.Cmd
 	closed     bool
 	relayName  string
 	exitName   string
+
+	dnsCache      *dnsCache
+	dnsPoolMu     sync.Mutex
+	dnsPoolClosed bool
+	dnsPool       []idleDNSConn
 }
 
 // StartRunner 根据 VM 的双层代理策略启动一个独立的 sing-box 实例（或直连系统模式）。
@@ -59,8 +64,10 @@ func StartRunner(p config.Paths, vm *config.VMConfig, gcfg *config.GlobalConfig)
 		vmName:     vm.Name,
 		mode:       mode,
 		killSwitch: vm.Proxy.KillSwitch,
+		blockIPv6:  vm.Proxy.BlockIPv6,
 		relayName:  relayName,
 		exitName:   exitName,
+		dnsCache:   newDNSCache(),
 	}
 	if r.mode == "" || r.mode == "system" {
 		r.mode = "system"
@@ -191,17 +198,22 @@ func (r *Runner) ExitName() string  { return r.exitName }
 
 func (r *Runner) Close() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.mu.Unlock()
 		return
 	}
 	r.closed = true
-	if r.cmd != nil && r.cmd.Process != nil {
-		_ = r.cmd.Process.Kill()
-		_, _ = r.cmd.Process.Wait()
+	cmd := r.cmd
+	cfgPath := r.configPath
+	r.mu.Unlock()
+
+	r.closeDNSConns()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
 	}
-	if r.configPath != "" {
-		_ = os.Remove(r.configPath)
+	if cfgPath != "" {
+		_ = os.Remove(cfgPath)
 	}
 }
 
@@ -225,55 +237,29 @@ func (r *Runner) DialTCP(ctx context.Context, addr string) (net.Conn, error) {
 	return conn, nil
 }
 
-// ResolveDNSViaProxy 通过代理 TCP 隧道向远端公共 DNS（1.1.1.1:53 / 8.8.8.8:53）解析，杜绝宿主机本地 DNS 泄漏。
+// ResolveDNSViaProxy 通过代理 TCP 隧道向远端公共 DNS（1.1.1.1:53 / 8.8.8.8:53）解析，
+// 并结合每 VM 独立 TTL 缓存、并发去重（singleflight）与 RFC 7766 TCP 连接复用，
+// 杜绝宿主机本地 DNS 泄漏同时将常规 DNS 延迟压至毫秒级。
 func (r *Runner) ResolveDNSViaProxy(ctx context.Context, dnsQuery []byte) ([]byte, error) {
 	if len(dnsQuery) < 12 {
 		return nil, errors.New("dns query too short")
 	}
-	servers := []string{"1.1.1.1:53", "8.8.8.8:53", "223.5.5.5:53"}
-	if r != nil && r.mode != "system" {
-		// 代理模式优先境外远端 DNS，避免污染与泄漏
-		servers = []string{"1.1.1.1:53", "8.8.8.8:53"}
+	key, qtype, qclass, qEnd, parsed := parseDNSQuestion(dnsQuery)
+	if parsed && r != nil && r.blockIPv6 && qtype == dnsTypeAAAA && qclass == dnsClassIN {
+		if reply := buildEmptyNoErrorDNSReply(dnsQuery, qEnd); len(reply) >= 12 {
+			return reply, nil
+		}
 	}
-
-	var lastErr error
-	for _, srv := range servers {
-		conn, err := r.DialTCP(ctx, srv)
+	if parsed && r != nil && r.dnsCache != nil {
+		resp, err := r.dnsCache.do(key, func() ([]byte, error) {
+			return r.resolveDNSUpstream(ctx, dnsQuery)
+		})
 		if err != nil {
-			lastErr = err
-			continue
+			return nil, err
 		}
-		_ = conn.SetDeadline(time.Now().Add(6 * time.Second))
-		frame := make([]byte, 2+len(dnsQuery))
-		binary.BigEndian.PutUint16(frame[0:2], uint16(len(dnsQuery)))
-		copy(frame[2:], dnsQuery)
-		if _, err := conn.Write(frame); err != nil {
-			_ = conn.Close()
-			lastErr = err
-			continue
-		}
-		var lenBuf [2]byte
-		if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
-			_ = conn.Close()
-			lastErr = err
-			continue
-		}
-		respLen := int(binary.BigEndian.Uint16(lenBuf[:]))
-		if respLen <= 0 || respLen > 65535 {
-			_ = conn.Close()
-			lastErr = fmt.Errorf("invalid dns reply length %d", respLen)
-			continue
-		}
-		resp := make([]byte, respLen)
-		if _, err := io.ReadFull(conn, resp); err != nil {
-			_ = conn.Close()
-			lastErr = err
-			continue
-		}
-		_ = conn.Close()
-		return resp, nil
+		return patchDNSID(resp, dnsQuery), nil
 	}
-	return nil, fmt.Errorf("remote dns failed: %w", lastErr)
+	return r.resolveDNSUpstream(ctx, dnsQuery)
 }
 
 func dialSOCKS5(ctx context.Context, proxyAddr, targetAddr string) (net.Conn, error) {
@@ -290,6 +276,9 @@ func dialSOCKS5(ctx context.Context, proxyAddr, targetAddr string) (net.Conn, er
 	conn, err := d.DialContext(ctx, "tcp", proxyAddr)
 	if err != nil {
 		return nil, err
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
 	}
 	_ = conn.SetDeadline(time.Now().Add(12 * time.Second))
 
@@ -484,25 +473,33 @@ func TestProfile(p config.Paths, prof config.ProxyProfile, gcfg *config.GlobalCo
 	}
 	defer runner.Close()
 
-	client := &http.Client{
-		Timeout: 14 * time.Second,
-		Transport: &http.Transport{
-			DisableKeepAlives: true,
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return runner.DialTCP(ctx, addr)
-			},
+	tr := &http.Transport{
+		MaxIdleConns:        4,
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     15 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return runner.DialTCP(ctx, addr)
 		},
 	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:   14 * time.Second,
+		Transport: tr,
+	}
 
-	endpoints := []string{
-		"https://ipinfo.io/json",
-		"http://ip-api.com/json",
+	type probeEndpoint struct {
+		infoURL string
+		pingURL string
+	}
+	endpoints := []probeEndpoint{
+		{infoURL: "https://ipinfo.io/json", pingURL: "https://ipinfo.io/ip"},
+		{infoURL: "http://ip-api.com/json", pingURL: "http://ip-api.com/json?fields=status"},
 	}
 	var lastErr error
 	for _, ep := range endpoints {
 		start := time.Now()
-		resp, err := client.Get(ep)
-		elapsed := time.Since(start).Milliseconds()
+		resp, err := client.Get(ep.infoURL)
+		coldElapsed := time.Since(start).Milliseconds()
 		if err != nil {
 			lastErr = err
 			continue
@@ -510,11 +507,11 @@ func TestProfile(p config.Paths, prof config.ProxyProfile, gcfg *config.GlobalCo
 		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
 		_ = resp.Body.Close()
 		if rerr != nil {
-			lastErr = fmt.Errorf("read %s: %w", ep, rerr)
+			lastErr = fmt.Errorf("read %s: %w", ep.infoURL, rerr)
 			continue
 		}
 		if resp.StatusCode != 200 {
-			lastErr = fmt.Errorf("http %d from %s", resp.StatusCode, ep)
+			lastErr = fmt.Errorf("http %d from %s", resp.StatusCode, ep.infoURL)
 			continue
 		}
 		var info map[string]any
@@ -528,16 +525,30 @@ func TestProfile(p config.Paths, prof config.ProxyProfile, gcfg *config.GlobalCo
 				return ""
 			}
 			if status, ok := info["status"].(string); ok && status == "fail" {
-				lastErr = fmt.Errorf("probe API failed at %s: %s", ep, str("message"))
+				lastErr = fmt.Errorf("probe API failed at %s: %s", ep.infoURL, str("message"))
 				continue
 			}
 			ip := str("ip", "query")
 			if ip == "" {
-				lastErr = fmt.Errorf("probe response missing egress IP from %s", ep)
+				lastErr = fmt.Errorf("probe response missing egress IP from %s", ep.infoURL)
 				continue
 			}
+			// 在已建立的 Keep-Alive 连接上复测一次轻量请求，得到真实单程 RTT（避免把双跳冷建连 5x RTT 误当成线路延迟）
+			latencyMs := coldElapsed
+			if ep.pingURL != "" {
+				pStart := time.Now()
+				if pResp, perr := client.Get(ep.pingURL); perr == nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(pResp.Body, 1024))
+					_ = pResp.Body.Close()
+					if pResp.StatusCode == 200 {
+						if warm := time.Since(pStart).Milliseconds(); warm > 0 {
+							latencyMs = warm
+						}
+					}
+				}
+			}
 			res.OK = true
-			res.LatencyMs = elapsed
+			res.LatencyMs = latencyMs
 			res.IP = ip
 			res.Country = str("country", "countryCode")
 			res.City = str("city", "regionName", "region")
@@ -545,7 +556,7 @@ func TestProfile(p config.Paths, prof config.ProxyProfile, gcfg *config.GlobalCo
 			res.Timezone = str("timezone")
 			return res
 		}
-		lastErr = fmt.Errorf("invalid JSON response from %s", ep)
+		lastErr = fmt.Errorf("invalid JSON response from %s", ep.infoURL)
 	}
 	if lastErr != nil {
 		res.Error = lastErr.Error()

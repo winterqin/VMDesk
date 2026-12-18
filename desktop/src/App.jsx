@@ -110,6 +110,18 @@ export default function App() {
 
       setOpenTabs((tabs) => tabs.filter((t) => list.some((v) => v.name === t)));
       setSelectedName((cur) => (cur && list.some((v) => v.name === cur) ? cur : ''));
+      // 同步清理已关机/异常退出 VM 的桌面就绪缓存，防止外部 CLI 重启后跳过 /vnc-ready 探测
+      setDesktopReadyMap((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const v of list) {
+          if (v.state !== 'running' && next[v.name]) {
+            next[v.name] = false;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
     } catch (_) {}
   }, []);
 
@@ -136,13 +148,19 @@ export default function App() {
     if (!selectedVM || selectedVM.state !== 'running') {
       setBootSeconds(0);
       setGatewayDetached(false);
+      if (selectedVM?.name) {
+        setDesktopReadyMap((prev) =>
+          prev[selectedVM.name] ? { ...prev, [selectedVM.name]: false } : prev
+        );
+      }
       return;
     }
     let stopped = false;
     const probe = async () => {
       try {
+        // 桌面已就绪后不再重复探测 VNC 端口，避免无意义连接与 TIME_WAIT 堆积
         const [vRes, dRes] = await Promise.all([
-          api.vncReady(selectedVM.name),
+          isSelectedDesktopReady ? Promise.resolve(null) : api.vncReady(selectedVM.name),
           api.getVM(selectedVM.name).catch(() => null),
         ]);
         if (stopped) return;
@@ -153,11 +171,13 @@ export default function App() {
         } else {
           setGatewayDetached(false);
         }
-        setDesktopReadyMap((prev) => {
-          if (prev[selectedVM.name] === vRes.desktop_ready) return prev;
-          if (vRes.desktop_ready) setReconnectNonce((n) => n + 1);
-          return { ...prev, [selectedVM.name]: vRes.desktop_ready };
-        });
+        if (vRes) {
+          setDesktopReadyMap((prev) => {
+            if (prev[selectedVM.name] === vRes.desktop_ready) return prev;
+            if (vRes.desktop_ready) setReconnectNonce((n) => n + 1);
+            return { ...prev, [selectedVM.name]: vRes.desktop_ready };
+          });
+        }
       } catch (err) {
         if (!stopped && String(err?.message || '').includes('unknown vm action')) {
           setDesktopReadyMap((prev) => ({ ...prev, [selectedVM.name]: true }));
@@ -165,16 +185,18 @@ export default function App() {
       }
     };
     probe();
-    const tProbe = setInterval(probe, 2200);
-    const tSec = setInterval(() => {
-      setBootSeconds((s) => s + 1);
-    }, 1000);
+    const tProbe = setInterval(probe, isSelectedDesktopReady ? 5000 : 2200);
+    const tSec = isSelectedDesktopReady
+      ? null
+      : setInterval(() => {
+          setBootSeconds((s) => s + 1);
+        }, 1000);
     return () => {
       stopped = true;
       clearInterval(tProbe);
-      clearInterval(tSec);
+      if (tSec) clearInterval(tSec);
     };
-  }, [selectedVM?.name, selectedVM?.state]);
+  }, [selectedVM?.name, selectedVM?.state, isSelectedDesktopReady]);
 
   // 轮询桌面安装任务
   useEffect(() => {

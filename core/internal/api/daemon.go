@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,8 +51,9 @@ type Daemon struct {
 	gwCtrl GatewayController
 	mu     sync.Mutex
 	cfgMu  sync.Mutex
-	shares map[string]*share.Server
-	jobs   map[string]*JobStatus
+	shares        map[string]*share.Server
+	jobs          map[string]*JobStatus
+	vncReadyCache map[string]string
 }
 
 func NewDaemon(p config.Paths, addr string, gw GatewayController) *Daemon {
@@ -59,12 +61,13 @@ func NewDaemon(p config.Paths, addr string, gw GatewayController) *Daemon {
 		addr = "127.0.0.1:17890"
 	}
 	return &Daemon{
-		paths:  p,
-		addr:   addr,
-		clip:   clipboard.NewBroker(),
-		gwCtrl: gw,
-		shares: map[string]*share.Server{},
-		jobs:   map[string]*JobStatus{},
+		paths:         p,
+		addr:          addr,
+		clip:          clipboard.NewBroker(),
+		gwCtrl:        gw,
+		shares:        map[string]*share.Server{},
+		jobs:          map[string]*JobStatus{},
+		vncReadyCache: map[string]string{},
 	}
 }
 
@@ -171,6 +174,7 @@ func (d *Daemon) ensureHostServicesForVM(vm *config.VMConfig) {
 		apiBase := fmt.Sprintf("http://%s:%s", gwHost, d.apiPortString())
 		// 异步同步给 Guest Agent（若 Guest 尚未就绪或未装桌面会安静忽略）
 		_ = desktop.SyncGuestAgentConfig(d.paths, vm, apiBase, gwHost, token, srv.Port())
+		_ = desktop.ApplyGuestRuntimeTuning(d.paths, vm)
 	}
 }
 
@@ -180,6 +184,7 @@ func (d *Daemon) stopHostServicesForVM(name string) {
 		_ = s.Close()
 		delete(d.shares, name)
 	}
+	delete(d.vncReadyCache, name)
 	d.mu.Unlock()
 	if d.gwCtrl != nil {
 		d.gwCtrl.StopGateway(name)
@@ -376,8 +381,11 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err)
 			return
 		}
+		d.mu.Lock()
+		delete(d.vncReadyCache, name)
+		d.mu.Unlock()
 		go func() {
-			// 等待 SSH 就绪后自动推送宿主机共享目录与剪贴板配置
+			// 等待 SSH 就绪后自动推送宿主机共享目录、剪贴板与网络/VNC 运行态优化
 			if err := qemu.WaitSSHReady(d.paths, name, 3*time.Minute); err == nil {
 				d.ensureHostServicesForVM(vm)
 			}
@@ -524,11 +532,27 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 
 	case "vnc-ready":
 		rt, err := config.LoadVMRuntime(d.paths, name)
-		if err != nil {
+		if err != nil || !qemu.IsRunning(d.paths, name) {
+			d.mu.Lock()
+			delete(d.vncReadyCache, name)
+			d.mu.Unlock()
 			writeJSON(w, 200, map[string]any{"ok": true, "desktop_ready": false})
 			return
 		}
+		sessionKey := fmt.Sprintf("%d:%s", rt.PID, rt.StartedAt)
+		d.mu.Lock()
+		cached := d.vncReadyCache[name] == sessionKey
+		d.mu.Unlock()
+		if cached {
+			writeJSON(w, 200, map[string]any{"ok": true, "desktop_ready": true})
+			return
+		}
 		ready := probeRFBPort(rt.DesktopVNC)
+		if ready {
+			d.mu.Lock()
+			d.vncReadyCache[name] = sessionKey
+			d.mu.Unlock()
+		}
 		writeJSON(w, 200, map[string]any{"ok": true, "desktop_ready": ready})
 
 	default:
@@ -1153,6 +1177,8 @@ pref("gfx.webrender.software", true);
 pref("layers.acceleration.disabled", true);
 pref("browser.tabs.animate", false);
 pref("browser.download.animateNotifications", false);
+pref("network.http.http3.enable", false);
+pref("network.dns.disableIPv6", true);
 EOF
 
 for prof in /home/*/.mozilla/firefox/*.default* /home/*/.mozilla/firefox/*; do
@@ -1164,6 +1190,8 @@ user_pref("ui.prefersReducedMotion", 1);
 user_pref("gfx.webrender.software", true);
 user_pref("layers.acceleration.disabled", true);
 user_pref("browser.tabs.animate", false);
+user_pref("network.http.http3.enable", false);
+user_pref("network.dns.disableIPv6", true);
 EOF
   fi
 done
@@ -1174,6 +1202,7 @@ echo "DESKTOP_OPTIMIZED_OK"
 		writeErr(w, 500, fmt.Errorf("optimize failed (code=%d): %v %s", code, err, stderr))
 		return
 	}
+	_ = desktop.ApplyGuestRuntimeTuning(d.paths, vm)
 	vm.Display.PerformanceMode = true
 	_ = config.SaveVMConfig(d.paths, vm)
 	writeJSON(w, 200, map[string]any{"ok": true, "output": strings.TrimSpace(out), "vm": vm})
@@ -1291,6 +1320,8 @@ func (d *Daemon) handleVNCWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// probeRFBPort 按 RFC 6143 完成最小化安全握手探测（SecurityType=None），
+// 避免半开连接中断触发 TigerVNC 的 "Too many security failures" IP 黑名单。
 func probeRFBPort(port int) bool {
 	if port <= 0 {
 		return false
@@ -1300,10 +1331,62 @@ func probeRFBPort(port int) bool {
 		return false
 	}
 	defer c.Close()
-	_ = c.SetReadDeadline(time.Now().Add(800 * time.Millisecond))
-	buf := make([]byte, 4)
-	n, err := io.ReadFull(c, buf)
-	return err == nil && n >= 3 && string(buf[:3]) == "RFB"
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	_ = c.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+
+	var banner [12]byte
+	if _, err := io.ReadFull(c, banner[:]); err != nil {
+		return false
+	}
+	ver := string(banner[:])
+	if !strings.HasPrefix(ver, "RFB ") {
+		return false
+	}
+
+	if strings.HasPrefix(ver, "RFB 003.008") {
+		if _, err := c.Write([]byte("RFB 003.008\n")); err != nil {
+			return false
+		}
+		var nTypes [1]byte
+		if _, err := io.ReadFull(c, nTypes[:]); err != nil || nTypes[0] == 0 {
+			return false
+		}
+		types := make([]byte, int(nTypes[0]))
+		if _, err := io.ReadFull(c, types); err != nil {
+			return false
+		}
+		hasNone := false
+		for _, t := range types {
+			if t == 1 {
+				hasNone = true
+				break
+			}
+		}
+		if !hasNone {
+			return true
+		}
+		if _, err := c.Write([]byte{1}); err != nil {
+			return false
+		}
+		var res [4]byte
+		if _, err := io.ReadFull(c, res[:]); err != nil {
+			return false
+		}
+		return binary.BigEndian.Uint32(res[:]) == 0
+	}
+
+	// RFB 3.3（注意 TigerVNC 拉黑客户端时会发 RFB 003.003\n + secType=0 + "Too many security failures"）
+	if _, err := c.Write([]byte("RFB 003.003\n")); err != nil {
+		return false
+	}
+	var secType [4]byte
+	if _, err := io.ReadFull(c, secType[:]); err != nil {
+		return false
+	}
+	st := binary.BigEndian.Uint32(secType[:])
+	return st == 1 || st == 2
 }
 
 func errStr(err error) string {
