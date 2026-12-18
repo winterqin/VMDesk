@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 🌐 项目展示页 / Live Showcase
+    url: https://winterqin.github.io/VMDesk/
+    about: 查看 VMDesk 功能特性、双层代理隔离架构与快速上手指南
+  - name: 📐 完整架构文档 / Architecture Doc
+    url: https://github.com/winterqin/VMDesk/blob/master/docs/DESIGN.md
+    about: 深入了解 QEMU + WHPX、gVisor netstack 与 sing-box 隔离设计

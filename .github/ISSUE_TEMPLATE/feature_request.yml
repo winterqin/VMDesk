@@ -1,0 +1,20 @@
+name: 功能建议 / Feature Request
+description: 提交新功能、协议支持、桌面体验或 AI Agent 集成建议
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景 / Use Case
+      description: 你希望用 VMDesk 解决什么具体问题？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案 / Proposed Solution
+      description: 描述你期望的桌面交互、CLI 参数或 API 形态
+    validations:
+      required: true

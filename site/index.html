@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VMDesk — Windows 本地硬件级隔离桌面工作区</title>
+  <meta name="description" content="VMDesk 是面向 Windows 的开源本地硬件隔离 Linux 桌面工作区：QEMU + WHPX、免驱动每 VM 独立 gVisor L2 网关与 sing-box 双跳代理、qcow2 黄金母镜像工厂及 AI-First CLI & Skill。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="VMDesk — Windows 本地硬件级隔离桌面工作区" />
+  <meta property="og:description" content="一台 Windows，并行多台硬件级隔离的完整 Linux 桌面。每 VM 独立 L2 网关、双跳代理与 Kill Switch、黄金母镜像与原生 AI Agent Skill。" />
+  <meta property="og:image" content="https://winterqin.github.io/VMDesk/assets/ui-preview-v2.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Sticky Frosted Navbar -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a class="brand" href="#top" aria-label="VMDesk Home">
+        <img src="assets/icon.png" alt="VMDesk" class="brand-logo" width="30" height="30" />
+        <span class="brand-name">VMDesk</span>
+        <span class="brand-tag">Windows x64</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#showcase" data-i18n="nav.showcase">界面演示</a>
+        <a href="#usecases" data-i18n="nav.usecases">应用场景</a>
+        <a href="#architecture" data-i18n="nav.architecture">隔离架构</a>
+        <a href="#playground" data-i18n="nav.playground">CLI 试玩</a>
+        <a href="#compare" data-i18n="nav.compare">方案对比</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="langToggle" class="btn-ghost btn-lang" type="button" aria-label="Switch Language">EN</button>
+        <a class="btn-ghost" href="https://github.com/winterqin/VMDesk" target="_blank" rel="noopener noreferrer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.03c-3.34.73-4.04-1.61-4.04-1.61-.55-1.38-1.33-1.75-1.33-1.75-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.23 1.84 1.23 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.13-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.25 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.63-5.49 5.92.43.37.81 1.1.81 2.22v3.29c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <a class="btn-primary btn-sm" href="https://github.com/winterqin/VMDesk/releases" target="_blank" rel="noopener noreferrer" data-i18n="nav.download">下载发行版</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-inner">
+        <div class="hero-badge">
+          <span class="pulse-dot"></span>
+          <span data-i18n="hero.badge">Open Source · QEMU + WHPX · Driverless L2 Gateway · AI-First</span>
+        </div>
+
+        <h1 class="hero-title" data-i18n-html="hero.title">
+          Windows 本地<span class="title-accent">硬件级隔离</span><br />Linux 桌面工作区
+        </h1>
+
+        <p class="hero-desc" data-i18n="hero.desc">
+          告别共享内核串流与受限浏览器沙箱。VMDesk 为每台虚拟机内置独立用户态 gVisor L2 网关、sing-box 双跳代理与黄金母镜像引擎——免驱动、零云端账单，兼顾图形工作台与 AI Agent 自动化编排。
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn-primary btn-lg" href="https://github.com/winterqin/VMDesk/releases" target="_blank" rel="noopener noreferrer">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span data-i18n="hero.ctaDownload">下载 Windows 发行版</span>
+          </a>
+          <a class="btn-secondary btn-lg" href="https://github.com/winterqin/VMDesk" target="_blank" rel="noopener noreferrer">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            <span data-i18n="hero.ctaGitHub">前往 GitHub 仓库</span>
+          </a>
+        </div>
+
+        <div class="hero-cmd-bar">
+          <span class="cmd-prompt mono">$</span>
+          <code id="heroQuickCmd" class="mono">vmdesk vm create sandbox --image ubuntu-24.04-desktop --json</code>
+          <button class="cmd-copy-btn" data-copy="heroQuickCmd" type="button" data-i18n="common.copy">复制</button>
+        </div>
+
+        <!-- Architectural Proof Strip -->
+        <div class="metrics-strip">
+          <div class="metric-item">
+            <strong class="metric-num">0</strong>
+            <span class="metric-label" data-i18n="m1.label">宿主机虚拟网卡驱动</span>
+            <small data-i18n="m1.sub">纯用户态 gVisor L2 协议栈</small>
+          </div>
+          <div class="metric-item">
+            <strong class="metric-num">1</strong>
+            <span class="metric-label" data-i18n="m2.label">单一 Go 核心二进制</span>
+            <small data-i18n="m2.sub">CLI · Daemon · SSH · SFTP · ISO</small>
+          </div>
+          <div class="metric-item">
+            <strong class="metric-num">7+</strong>
+            <span class="metric-label" data-i18n="m3.label">主流透明代理协议</span>
+            <small data-i18n="m3.sub">直连 / 双跳链路 + Profile 探测</small>
+          </div>
+          <div class="metric-item">
+            <strong class="metric-num">100%</strong>
+            <span class="metric-label" data-i18n="m4.label">本地闭环 · MIT 开源</span>
+            <small data-i18n="m4.sub">无云端账单 · 无账号锁定</small>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full-Frame Uncropped Interactive Showcase Gallery -->
+    <section id="showcase" class="section section-showcase">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow" data-i18n="showcase.eyebrow">INTERACTIVE WORKSPACE</span>
+          <h2 class="section-title" data-i18n="showcase.title">像切换标签页一样，并行掌控多台完整桌面</h2>
+          <p class="section-sub" data-i18n="showcase.sub">自动轮播展示核心界面，鼠标移至下方卡片即可瞬时切换视角，点击画面可无损放大查看全部细节。</p>
+        </div>
+
+        <div class="stage-wrapper" id="stageWrapper">
+          <div class="stage-bezel" id="stageTilt">
+            <div class="stage-topbar">
+              <div class="stage-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <div class="stage-title mono" id="stageTitle">VMDesk — Multi-Tab Isolated Desktop (noVNC)</div>
+              <div class="stage-controls">
+                <span class="stage-counter mono" id="stageCounter">01 / 03</span>
+                <button class="stage-icon-btn" id="stagePrev" type="button" aria-label="Previous slide">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+                </button>
+                <button class="stage-icon-btn" id="stageNext" type="button" aria-label="Next slide">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
+                <button class="stage-icon-btn" id="stageZoom" type="button" aria-label="Inspect full resolution">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Strict native 1808x1104 uncropped container -->
+            <div class="stage-viewport" id="stageViewport" role="button" tabindex="0" aria-label="Open full size preview">
+              <img id="stageImg" src="assets/ui-preview-v2.png" alt="VMDesk Real Interface" width="1808" height="1104" />
+              <div class="stage-zoom-hint">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span data-i18n="showcase.zoomHint">点击无损全屏查看</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3 Interactive Auto-Advancing + Hover-Switching Cards -->
+          <div class="deck-cards" id="deckCards">
+            <button class="deck-card active" type="button" data-slide="0">
+              <span class="deck-progress"><i class="deck-progress-fill"></i></span>
+              <div class="deck-card-head">
+                <span class="deck-index mono">01</span>
+                <strong data-i18n="slide0.title">多标签隔离桌面工作台</strong>
+              </div>
+              <p data-i18n="slide0.desc">完整呈现多实例标签切换、自适应 noVNC 实时画面与底部集成终端/串口日志，随时无缝接管任意虚拟机桌面。</p>
+            </button>
+
+            <button class="deck-card" type="button" data-slide="1">
+              <span class="deck-progress"><i class="deck-progress-fill"></i></span>
+              <div class="deck-card-head">
+                <span class="deck-index mono">02</span>
+                <strong data-i18n="slide1.title">单机双跳代理与控制抽屉</strong>
+              </div>
+              <p data-i18n="slide1.desc">右侧收纳每台 VM 独立的双跳代理热切换、Kill Switch 开关、独立 SFTP 目录挂载与剪贴板隔离策略，互不串扰。</p>
+            </button>
+
+            <button class="deck-card" type="button" data-slide="2">
+              <span class="deck-progress"><i class="deck-progress-fill"></i></span>
+              <div class="deck-card-head">
+                <span class="deck-index mono">03</span>
+                <strong data-i18n="slide2.title">克制有序的多工作区总览</strong>
+              </div>
+              <p data-i18n="slide2.desc">冷启动不擅自拉起任何虚拟机，清晰列出每台实例的算力配额、时区与当前出站路由，按需一键启动或克隆。</p>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Continuous Auto-Scrolling Engineering Stack Marquee -->
+      <div class="marquee-wrap" aria-label="Core Technologies">
+        <div class="marquee-track">
+          <div class="marquee-group">
+            <span class="tech-chip">QEMU 11 + WHPX</span>
+            <span class="tech-chip">gVisor L2 Netstack</span>
+            <span class="tech-chip">sing-box Dual-Hop</span>
+            <span class="tech-chip">Proxy Profile E2E Test</span>
+            <span class="tech-chip">Fail-Closed Kill Switch</span>
+            <span class="tech-chip">Atomic Hot-Switch</span>
+            <span class="tech-chip">qcow2 Copy-on-Write</span>
+            <span class="tech-chip">Pure-Go ISO9660 cloud-init</span>
+            <span class="tech-chip">Built-in Go SSH &amp; SFTP</span>
+            <span class="tech-chip">Per-VM Clipboard Boundary</span>
+            <span class="tech-chip">e1000e + SMBIOS Profile</span>
+            <span class="tech-chip">JSON-First CLI &amp; Agent Skill</span>
+          </div>
+          <div class="marquee-group" aria-hidden="true">
+            <span class="tech-chip">QEMU 11 + WHPX</span>
+            <span class="tech-chip">gVisor L2 Netstack</span>
+            <span class="tech-chip">sing-box Dual-Hop</span>
+            <span class="tech-chip">Proxy Profile E2E Test</span>
+            <span class="tech-chip">Fail-Closed Kill Switch</span>
+            <span class="tech-chip">Atomic Hot-Switch</span>
+            <span class="tech-chip">qcow2 Copy-on-Write</span>
+            <span class="tech-chip">Pure-Go ISO9660 cloud-init</span>
+            <span class="tech-chip">Built-in Go SSH &amp; SFTP</span>
+            <span class="tech-chip">Per-VM Clipboard Boundary</span>
+            <span class="tech-chip">e1000e + SMBIOS Profile</span>
+            <span class="tech-chip">JSON-First CLI &amp; Agent Skill</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4 Real-World Engineering Use Cases -->
+    <section id="usecases" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow" data-i18n="uc.eyebrow">REAL-WORLD USE CASES</span>
+          <h2 class="section-title" data-i18n="uc.title">为哪些高频工程场景而生？</h2>
+          <p class="section-sub" data-i18n="uc.sub">不局限于单一浏览器，也不依赖云端账单——在本地 Windows 机器上构建可编程、可复用、零泄漏的桌面隔离基础设施。</p>
+        </div>
+
+        <div class="usecase-grid">
+          <article class="uc-card spotlight-card">
+            <div class="uc-top">
+              <span class="uc-tag mono">01 · AI AGENT SANDBOX</span>
+              <span class="uc-pill" data-i18n="uc1.pill">物理级隔离边界</span>
+            </div>
+            <h3 data-i18n="uc1.title">AI Agent 本地桌面执行沙箱</h3>
+            <p data-i18n="uc1.desc">为自主编码或 Computer-Use Agent 提供独立内核与完整图形桌面。Agent 可自由装包、操控浏览器、运行高风险脚本，结束后一键销毁或从只读母盘瞬时重开，宿主机文件与凭证零暴露。</p>
+            <div class="uc-foot mono">
+              <span>vmdesk vm exec</span><span>--json</span><span>SKILL.md</span>
+            </div>
+          </article>
+
+          <article class="uc-card spotlight-card">
+            <div class="uc-top">
+              <span class="uc-tag mono">02 · MULTI-NETWORK QA</span>
+              <span class="uc-pill" data-i18n="uc2.pill">每实例独立路由</span>
+            </div>
+            <h3 data-i18n="uc2.title">多网络 / 跨环境并行验证</h3>
+            <p data-i18n="uc2.desc">同时拉起多台桌面工作区，各自绑定独立代理线路 Profile、远端 TCP DNS、时区与 Locale。验证跨区域 Web 与原生桌面软件表现，告别环境变量绕过与长连接串流。</p>
+            <div class="uc-foot mono">
+              <span>gVisor L2</span><span>Relay → Exit</span><span>Kill Switch</span>
+            </div>
+          </article>
+
+          <article class="uc-card spotlight-card">
+            <div class="uc-top">
+              <span class="uc-tag mono">03 · GOLDEN IMAGES</span>
+              <span class="uc-pill" data-i18n="uc3.pill">秒级派生复用</span>
+            </div>
+            <h3 data-i18n="uc3.title">可复用黄金母镜像工厂</h3>
+            <p data-i18n="uc3.desc">在一台模板机内配齐团队所需的浏览器、IDE、AI Desktop 客户端与依赖环境，一条 commit-template 固化为只读 qcow2 母镜像，后续数秒派生任意多台干净副本。</p>
+            <div class="uc-foot mono">
+              <span>qcow2 Backing</span><span>commit-template</span><span>SHA256</span>
+            </div>
+          </article>
+
+          <article class="uc-card spotlight-card">
+            <div class="uc-top">
+              <span class="uc-tag mono">04 · SECURITY LAB</span>
+              <span class="uc-pill" data-i18n="uc4.pill">受控数据通道</span>
+            </div>
+            <h3 data-i18n="uc4.title">不可信软件与安全研究实验室</h3>
+            <p data-i18n="uc4.desc">在完全隔离的 Linux 内核中评估陌生二进制、桌面应用与自动化脚本。网关层默认屏蔽宿主机内网访问，配合按 VM 独立只读 SFTP 共享盘与可关断剪贴板，守住本地边界。</p>
+            <div class="uc-foot mono">
+              <span>LAN Blocked</span><span>SFTP --ro</span><span>Clipboard Off</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dark Obsidian Engineering Architecture Lab -->
+    <section id="architecture" class="section section-dark">
+      <div class="container">
+        <div class="section-head head-dark">
+          <span class="eyebrow eyebrow-dark" data-i18n="arch.eyebrow">DRIVERLESS L2 ISOLATION</span>
+          <h2 class="section-title" data-i18n="arch.title">深入底层：免驱动每 VM 独立双跳网关</h2>
+          <p class="section-sub" data-i18n="arch.sub">无需在 Windows 上安装虚拟网卡驱动或篡改全局路由表。切换下方模式，观察两台并发工作区如何在用户态 L2 层实现物理级零串流。</p>
+        </div>
+
+        <div class="dark-panel">
+          <div class="arch-controls" role="tablist" aria-label="Gateway Routing Modes">
+            <button class="dark-pill active" data-mode="relay" role="tab" aria-selected="true" data-i18n="arch.modeRelay">双跳链式：中转 → 出口</button>
+            <button class="dark-pill" data-mode="direct" role="tab" aria-selected="false" data-i18n="arch.modeDirect">单跳直连出口</button>
+            <button class="dark-pill" data-mode="killswitch" role="tab" aria-selected="false" data-i18n="arch.modeKS">原子热切换 + Kill Switch 熔断</button>
+          </div>
+
+          <div class="arch-lanes" id="archLanes">
+            <!-- Lane A -->
+            <div class="dark-lane">
+              <div class="d-node">
+                <div class="d-node-head">
+                  <span class="led led-green"></span>
+                  <strong>sandbox-a</strong>
+                  <span class="d-tag">Profile A</span>
+                </div>
+                <div class="d-node-meta">Ubuntu 24.04 · TZ: UTC</div>
+                <div class="d-node-sub mono">10.88.0.2 · Intel e1000e</div>
+              </div>
+
+              <div class="d-arrow" aria-hidden="true"><span></span></div>
+
+              <div class="d-node d-node-gw">
+                <div class="d-node-head">
+                  <strong>gVisor #1</strong>
+                  <span class="d-tag tag-green">L2 Stack</span>
+                </div>
+                <div class="d-node-meta" data-i18n="arch.gwMeta">远端 TCP DNS · 禁 IPv6 · 断内网</div>
+                <div class="d-node-sub mono">10.88.0.1 (-netdev socket)</div>
+              </div>
+
+              <div class="d-arrow" aria-hidden="true"><span></span></div>
+
+              <div class="d-node d-node-sb" id="sb1Node">
+                <div class="d-node-head">
+                  <strong>sing-box #1</strong>
+                  <span class="d-tag tag-amber" id="sb1Badge">Relay → Exit</span>
+                </div>
+                <div class="d-node-meta" id="sb1Path">relay-gw → exit-node-a (detour)</div>
+                <div class="d-node-sub mono" id="sb1Meta">SOCKS5 / VLESS / Hysteria2</div>
+              </div>
+
+              <div class="d-arrow" id="exitArrow1" aria-hidden="true"><span></span></div>
+
+              <div class="d-node d-node-exit" id="exit1Node">
+                <div class="d-node-head">
+                  <strong id="exit1Title">独立公网出口 A</strong>
+                </div>
+                <div class="d-node-meta" id="exit1Desc">仅服务 sandbox-a 流量</div>
+                <div class="d-node-sub mono" id="exit1Status">✓ Zero Cross-Leak</div>
+              </div>
+            </div>
+
+            <!-- Lane B -->
+            <div class="dark-lane">
+              <div class="d-node">
+                <div class="d-node-head">
+                  <span class="led led-green"></span>
+                  <strong>sandbox-b</strong>
+                  <span class="d-tag">Profile B</span>
+                </div>
+                <div class="d-node-meta">Ubuntu 24.04 · TZ: EST</div>
+                <div class="d-node-sub mono">10.88.0.2 · Intel e1000e</div>
+              </div>
+
+              <div class="d-arrow" aria-hidden="true"><span></span></div>
+
+              <div class="d-node d-node-gw">
+                <div class="d-node-head">
+                  <strong>gVisor #2</strong>
+                  <span class="d-tag tag-green">L2 Stack</span>
+                </div>
+                <div class="d-node-meta" data-i18n="arch.gwMeta">远端 TCP DNS · 禁 IPv6 · 断内网</div>
+                <div class="d-node-sub mono">10.88.0.1 (-netdev socket)</div>
+              </div>
+
+              <div class="d-arrow" aria-hidden="true"><span></span></div>
+
+              <div class="d-node d-node-sb" id="sb2Node">
+                <div class="d-node-head">
+                  <strong>sing-box #2</strong>
+                  <span class="d-tag tag-amber" id="sb2Badge">Relay → Exit</span>
+                </div>
+                <div class="d-node-meta" id="sb2Path">relay-gw → exit-node-b (detour)</div>
+                <div class="d-node-sub mono" id="sb2Meta">Trojan / VMess / Shadowsocks</div>
+              </div>
+
+              <div class="d-arrow" id="exitArrow2" aria-hidden="true"><span></span></div>
+
+              <div class="d-node d-node-exit" id="exit2Node">
+                <div class="d-node-head">
+                  <strong id="exit2Title">独立公网出口 B</strong>
+                </div>
+                <div class="d-node-meta" id="exit2Desc">仅服务 sandbox-b 流量</div>
+                <div class="d-node-sub mono" id="exit2Status">✓ Zero Cross-Leak</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dark-explainer">
+            <span class="explainer-pill" id="explainerTag">双跳链式</span>
+            <p id="explainerText">每台 VM 独享独立用户态 L2 网关与 sing-box 实例，出站先经中转节点再由目标出口节点（detour）访问外部网络；所有 DNS 均通过代理 TCP 隧道远端解析，两台工作区之间零共享状态。</p>
+          </div>
+
+          <div class="protocol-bar">
+            <span class="protocol-title" data-i18n="arch.protocols">协议支持：</span>
+            <span>SOCKS5</span><span>HTTP / HTTPS</span><span>Shadowsocks</span><span>VLESS</span><span>VMess</span><span>Trojan</span><span>Hysteria2</span>
+          </div>
+        </div>
+
+        <!-- 4 Low-Level Engineering Deep-Dive Pillars -->
+        <div class="eng-grid">
+          <div class="eng-card">
+            <span class="eng-num mono">01</span>
+            <h3 data-i18n="eng1.title">零驱动用户态 L2 协议栈</h3>
+            <p data-i18n="eng1.desc">直接承接 QEMU 以太网帧，在进程内用 gVisor netstack 完成 ARP/DHCP/TCP/UDP/DNS 转发，无需管理员权限或宿主机虚拟网卡驱动。</p>
+          </div>
+          <div class="eng-card">
+            <span class="eng-num mono">02</span>
+            <h3 data-i18n="eng2.title">应用透明强制 · 杜绝绕过</h3>
+            <p data-i18n="eng2.desc">不依赖 Guest 内环境变量配置；任何浏览器、桌面软件或 CLI 发起的 TCP 与 DNS 请求都会在 L2 网关层强制走指定代理链路。</p>
+          </div>
+          <div class="eng-card">
+            <span class="eng-num mono">03</span>
+            <h3 data-i18n="eng3.title">原子热切与旧会话清零</h3>
+            <p data-i18n="eng3.desc">运行中切换 Proxy Profile 时，原子替换 sing-box 并瞬间踢断网关全部旧活跃连接；代理离线则 Kill Switch 直接熔断丢包。</p>
+          </div>
+          <div class="eng-card">
+            <span class="eng-num mono">04</span>
+            <h3 data-i18n="eng4.title">硬件画像与存储解耦</h3>
+            <p data-i18n="eng4.desc">每实例固定生成真实 OUI MAC、消费级主板 SMBIOS、AHCI SSD 标识与随机主机名；磁盘采用 qcow2 Backing File 差分盘秒级克隆。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive CLI & Structured JSON Playground -->
+    <section id="playground" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow" data-i18n="pg.eyebrow">AI-FIRST AUTOMATION</span>
+          <h2 class="section-title" data-i18n="pg.title">为脚本与 AI Agent 设计的单二进制 CLI</h2>
+          <p class="section-sub" data-i18n="pg.sub">全局支持 --json 结构化输出、稳定退出码与纯 Go 内置 SSH 执行（不弹黑框）。点击下方命令，预览真实返回结构。</p>
+        </div>
+
+        <div class="playground-shell">
+          <div class="pg-menu" role="tablist" aria-label="CLI Examples">
+            <button class="pg-item active" type="button" data-pg="doctor" role="tab" aria-selected="true">
+              <strong class="mono">vmdesk doctor</strong>
+              <span data-i18n="pg.t1">探测 WHPX 硬件虚拟化与运行环境</span>
+            </button>
+            <button class="pg-item" type="button" data-pg="create" role="tab" aria-selected="false">
+              <strong class="mono">vmdesk vm create</strong>
+              <span data-i18n="pg.t2">基于母盘派生并生成一致硬件画像</span>
+            </button>
+            <button class="pg-item" type="button" data-pg="profile" role="tab" aria-selected="false">
+              <strong class="mono">vmdesk proxy profile test</strong>
+              <span data-i18n="pg.t3">端到端真实探测双跳线路延迟与出口</span>
+            </button>
+            <button class="pg-item" type="button" data-pg="hotswitch" role="tab" aria-selected="false">
+              <strong class="mono">vmdesk proxy set --profile</strong>
+              <span data-i18n="pg.t4">运行中原子热切并强制关闭旧连接</span>
+            </button>
+            <button class="pg-item" type="button" data-pg="template" role="tab" aria-selected="false">
+              <strong class="mono">vmdesk vm commit-template</strong>
+              <span data-i18n="pg.t5">将已配环境固化为只读黄金母镜像</span>
+            </button>
+          </div>
+
+          <div class="pg-terminal">
+            <div class="pg-term-head">
+              <div class="stage-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <span class="mono pg-term-title" id="pgTitle">PowerShell · vmdesk.exe --json</span>
+              <button class="term-copy-btn" id="pgCopyBtn" type="button" data-i18n="common.copyCmd">复制命令</button>
+            </div>
+            <div class="pg-term-body">
+              <div class="pg-cmd-line mono">
+                <span class="pg-ps">PS&gt;</span>
+                <span id="pgCommand">vmdesk doctor --json</span>
+              </div>
+              <pre class="pg-json mono" id="pgOutput"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Generic Architectural Comparison (Zero Competitor Names) -->
+    <section id="compare" class="section section-tint">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow" data-i18n="compare.eyebrow">ARCHITECTURAL POSITIONING</span>
+          <h2 class="section-title" data-i18n="compare.title">与其他隔离架构的核心差异</h2>
+          <p class="section-sub" data-i18n="compare.sub">从底层隔离边界、网络控制力与自动化友好度五个维度，看清 VMDesk 所填补的工程空白。</p>
+        </div>
+
+        <div class="table-wrap">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th data-i18n="cmp.col0">工程维度</th>
+                <th class="col-vmdesk">VMDesk</th>
+                <th data-i18n="cmp.col2">共享内核子系统 / 容器</th>
+                <th data-i18n="cmp.col3">无头命令行 VM 工具</th>
+                <th data-i18n="cmp.col4">浏览器多开沙箱</th>
+                <th data-i18n="cmp.col5">传统重型桌面虚拟机</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="cmp.r1">独立内核 + 任意原生桌面应用</td>
+                <td class="col-vmdesk"><span class="yes" data-i18n="cmp.r1v">✓ 完整桌面</span></td>
+                <td><span class="warn" data-i18n="cmp.r1c2">△ 共享内核</span></td>
+                <td><span class="warn" data-i18n="cmp.r1c3">△ 默认无头</span></td>
+                <td><span class="no" data-i18n="cmp.r1c4">✕ 仅浏览器</span></td>
+                <td><span class="yes">✓</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="cmp.r2">免驱动每 VM 独立 L2 网关 + 双跳代理</td>
+                <td class="col-vmdesk"><span class="yes" data-i18n="cmp.r2v">✓ 原生内置</span></td>
+                <td><span class="no" data-i18n="cmp.r2c2">✕ 共享网络栈</span></td>
+                <td><span class="no" data-i18n="cmp.r2c3">✕ 仅环境变量</span></td>
+                <td><span class="warn" data-i18n="cmp.r2c4">△ 仅应用层</span></td>
+                <td><span class="no" data-i18n="cmp.r2c5">✕ 需手动组网</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="cmp.r3">运行中热切线路 + 清旧连接 + Kill Switch</td>
+                <td class="col-vmdesk"><span class="yes" data-i18n="cmp.r3v">✓ 一键 / CLI</span></td>
+                <td><span class="no">✕</span></td>
+                <td><span class="no">✕</span></td>
+                <td><span class="warn" data-i18n="cmp.r3c4">△ 易留旧连接</span></td>
+                <td><span class="no">✕</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="cmp.r4">硬件画像一致性（MAC / SMBIOS / SSD）</td>
+                <td class="col-vmdesk"><span class="yes" data-i18n="cmp.r4v">✓ 默认生成</span></td>
+                <td><span class="no">✕</span></td>
+                <td><span class="no">✕</span></td>
+                <td><span class="warn" data-i18n="cmp.r4c4">△ 仅 JS 层</span></td>
+                <td><span class="no" data-i18n="cmp.r4c5">✕ 需手动改参</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="cmp.r5">便携零污染打包 + qcow2 秒级模板固化</td>
+                <td class="col-vmdesk"><span class="yes">✓ qcow2 CoW</span></td>
+                <td><span class="warn" data-i18n="cmp.r5c2">△ 依赖系统</span></td>
+                <td><span class="yes">✓</span></td>
+                <td><span class="yes" data-i18n="cmp.r5c4">✓ 配置文件</span></td>
+                <td><span class="warn" data-i18n="cmp.r5c5">△ 体积庞大</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="cmp.r6">AI-First（全局 --json CLI + REST + Skill）</td>
+                <td class="col-vmdesk"><span class="yes" data-i18n="cmp.r6v">✓ 原生设计</span></td>
+                <td><span class="warn" data-i18n="cmp.r6c2">△ 零散脚本</span></td>
+                <td><span class="warn" data-i18n="cmp.r6c3">△ 基础 CLI</span></td>
+                <td><span class="no">✕</span></td>
+                <td><span class="no">✕</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start + Roadmap -->
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow" data-i18n="qs.eyebrow">GET STARTED</span>
+          <h2 class="section-title" data-i18n="qs.title">三分钟跑通：开箱桌面端、CLI 或 AI Agent 接管</h2>
+        </div>
+
+        <div class="qs-box">
+          <div class="qs-tabs" role="tablist" aria-label="Quick Start Options">
+            <button class="qs-tab active" data-qs="desktop" role="tab" aria-selected="true" data-i18n="qs.tabDesktop">① Windows 预构建包</button>
+            <button class="qs-tab" data-qs="cli" role="tab" aria-selected="false" data-i18n="qs.tabCli">② 完整 CLI 工作流</button>
+            <button class="qs-tab" data-qs="skill" role="tab" aria-selected="false" data-i18n="qs.tabSkill">③ AI Agent Skill 接入</button>
+          </div>
+
+          <div class="qs-panel active" id="panel-desktop">
+            <div class="steps-grid">
+              <div class="step-card">
+                <span class="step-num mono">01</span>
+                <h4 data-i18n="qs.s1t">下载零污染便携/安装版</h4>
+                <p data-i18n="qs.s1d">前往 GitHub Releases 获取 Setup 安装版、Portable 单文件便携版或绿色压缩包，已内置便携 QEMU x86_64 与 sing-box。</p>
+              </div>
+              <div class="step-card">
+                <span class="step-num mono">02</span>
+                <h4 data-i18n="qs.s2t">一键拉取纯净 Ubuntu 镜像</h4>
+                <p data-i18n="qs.s2d">在左侧「母镜像」页拉取官方 Ubuntu 24.04（自动 SHA256 校验），创建首个实例并一键部署轻量 XFCE4 桌面。</p>
+              </div>
+              <div class="step-card">
+                <span class="step-num mono">03</span>
+                <h4 data-i18n="qs.s3t">固化母盘 · 并行多线路工作区</h4>
+                <p data-i18n="qs.s3d">装好常用工具后固化为可复用母盘，数秒克隆多台实例，并在右侧抽屉为每台独立绑定单/双跳代理 Profile 与 Kill Switch。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="qs-panel" id="panel-cli">
+            <div class="code-card">
+              <div class="code-head">
+                <span class="mono">PowerShell · vmdesk.exe --json</span>
+                <button class="term-copy-btn" data-copy="cliCode" type="button" data-i18n="common.copyCmd">复制命令</button>
+              </div>
+              <pre id="cliCode"><code><span class="c-cmt" data-i18n="code.cli1"># 1. 环境体检 & 拉取校验官方 Ubuntu 24.04 母镜像</span>
+vmdesk doctor --json
+vmdesk image pull ubuntu-24.04 --json
+
+<span class="c-cmt" data-i18n="code.cli2"># 2. 基于母盘秒级创建两个独立隔离桌面工作区</span>
+vmdesk vm create sandbox-a --image ubuntu-24.04-desktop --cpus 4 --memory 4096 --tz UTC --json
+vmdesk vm create sandbox-b --image ubuntu-24.04-desktop --cpus 4 --memory 4096 --tz America/New_York --json
+vmdesk vm start sandbox-a --wait-ssh --json
+
+<span class="c-cmt" data-i18n="code.cli3"># 3. 编排双跳代理线路 Profile、端到端测速并热切生效（含 Kill Switch）</span>
+vmdesk proxy node add relay-gw --role relay --type socks5 --server &lt;RELAY_HOST&gt; --port 1080 --json
+vmdesk proxy node add exit-a   --role exit  --type socks5 --server &lt;EXIT_HOST&gt;  --port 1080 --json
+vmdesk proxy profile add route-a --relay relay-gw --exit exit-a --json
+vmdesk proxy profile test route-a --json
+vmdesk proxy set sandbox-a --profile route-a --kill-switch=true --json</code></pre>
+            </div>
+          </div>
+
+          <div class="qs-panel" id="panel-skill">
+            <div class="skill-layout">
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="mono">skills/vmdesk/SKILL.md</span>
+                  <button class="term-copy-btn" data-copy="skillCode" type="button" data-i18n="common.copyCmd">复制命令</button>
+                </div>
+                <pre id="skillCode"><code><span class="c-cmt" data-i18n="code.sk1"># 仓库已内置 .agents/skills.json 自动发现；也可一键全局安装：</span>
+npx skills add winterqin/VMDesk
+
+<span class="c-cmt" data-i18n="code.sk2"># 手动复制到本地全局技能目录：</span>
+Copy-Item -Recurse .\skills\vmdesk "$HOME\.gemini\config\skills\vmdesk"</code></pre>
+              </div>
+
+              <div class="prompt-demo">
+                <span class="prompt-label" data-i18n="qs.promptLabel">安装后可直接交给 AI 执行：</span>
+                <blockquote data-i18n="qs.promptQuote">
+                  “基于 ubuntu-24.04-desktop 创建隔离沙箱 agent-box，绑定代理线路 route-a 并开启 Kill Switch，以只读方式挂载当前项目目录，启动后确认网络隔离生效并在沙箱内运行测试。”
+                </blockquote>
+                <a class="link-inline" href="https://github.com/winterqin/VMDesk/blob/master/skills/vmdesk/SKILL.md" target="_blank" rel="noopener noreferrer" data-i18n="qs.viewSkill">阅读完整 SKILL.md 与 API 手册 →</a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact Engineering Roadmap -->
+        <div class="roadmap-wrap">
+          <div class="roadmap-head">
+            <span class="eyebrow" data-i18n="rm.eyebrow">ROADMAP</span>
+            <h3 data-i18n="rm.title">透明演进路线</h3>
+          </div>
+          <div class="roadmap-grid">
+            <div class="rm-card rm-done">
+              <span class="rm-state mono">STAGE 1 · DONE</span>
+              <h4 data-i18n="rm1.t">QEMU + WHPX 底座</h4>
+              <p data-i18n="rm1.d">WHPX/TCG 自动适配、纯 Go ISO9660 cloud-init、SHA256 镜像校验与硬件画像。</p>
+            </div>
+            <div class="rm-card rm-done">
+              <span class="rm-state mono">STAGE 2 · DONE</span>
+              <h4 data-i18n="rm2.t">桌面工作台与边界隔离</h4>
+              <p data-i18n="rm2.d">多标签 noVNC 客户端、一键 XFCE4 桌面、按 VM 独立 SFTP 与令牌剪贴板。</p>
+            </div>
+            <div class="rm-card rm-done">
+              <span class="rm-state mono">STAGE 3 · DONE</span>
+              <h4 data-i18n="rm3.t">L2 网关与双跳代理</h4>
+              <p data-i18n="rm3.d">每 VM 独立 gVisor + sing-box、Profile 端到端测速、原子热切换与 Kill Switch。</p>
+            </div>
+            <div class="rm-card rm-next">
+              <span class="rm-state mono">STAGE 4 · NEXT</span>
+              <h4 data-i18n="rm4.t">跨机隧道与秒级快照</h4>
+              <p data-i18n="rm4.d">纯 Go SSH 远程操控远端 VMDesk、WebSocket 独立音频流、QMP 内存快照唤醒。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom CTA -->
+    <section class="section cta-section">
+      <div class="container">
+        <div class="cta-banner">
+          <div class="cta-copy">
+            <span class="eyebrow eyebrow-dark">OPEN SOURCE · MIT LICENSE</span>
+            <h2 data-i18n="cta.title">把真正的硬件级隔离桌面带回本地 Windows</h2>
+            <p data-i18n="cta.desc">完整源码、架构设计与自动化 Windows 构建流水线全部开源。欢迎下载体验、提交 Issue 或点一颗 Star。</p>
+          </div>
+          <div class="cta-btns">
+            <a class="btn-primary btn-lg" href="https://github.com/winterqin/VMDesk/releases" target="_blank" rel="noopener noreferrer" data-i18n="cta.btn1">下载最新版本</a>
+            <a class="btn-dark-outline btn-lg" href="https://github.com/winterqin/VMDesk" target="_blank" rel="noopener noreferrer" data-i18n="cta.btn2">打开 GitHub 仓库</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/icon.png" alt="VMDesk" width="22" height="22" />
+        <span><strong>VMDesk</strong> · MIT License</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/winterqin/VMDesk" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/winterqin/VMDesk/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/winterqin/VMDesk/blob/master/docs/DESIGN.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.design">架构文档</a>
+        <a href="https://github.com/winterqin/VMDesk/blob/master/skills/vmdesk/SKILL.md" target="_blank" rel="noopener noreferrer">Agent Skill</a>
+        <a href="https://github.com/winterqin/VMDesk/blob/master/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.roadmap">变更日志</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Full-Resolution Screenshot Lightbox -->
+  <div class="lightbox" id="lightbox" hidden aria-modal="true" role="dialog" aria-label="Full Resolution Preview">
+    <div class="lightbox-backdrop" id="lightboxBackdrop"></div>
+    <div class="lightbox-dialog">
+      <div class="lightbox-bar">
+        <span class="mono" id="lightboxTitle">VMDesk Preview</span>
+        <button class="stage-icon-btn" id="lightboxClose" type="button" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <img id="lightboxImg" src="assets/ui-preview-v2.png" alt="Full resolution preview" />
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
