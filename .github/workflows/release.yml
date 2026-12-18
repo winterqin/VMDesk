@@ -100,9 +100,8 @@ jobs:
         shell: pwsh
         run: |
           pnpm install --no-frozen-lockfile
-          node .\node_modules\electron\install.js
-          npm run build:web
-          npx electron-builder --win --x64 --publish never
+          pnpm run build:web
+          pnpm exec electron-builder --win --x64 --publish never
 
       - name: Prepare release artifacts & SHA256SUMS
         shell: pwsh

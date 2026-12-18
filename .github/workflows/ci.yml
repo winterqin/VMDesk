@@ -37,4 +37,4 @@ jobs:
         working-directory: desktop
         run: |
           pnpm install --no-frozen-lockfile
-          npm run build:web
+          pnpm run build:web
