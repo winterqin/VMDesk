@@ -1,0 +1,40 @@
+name: Bug 反馈 / Bug Report
+description: 反馈 VMDesk 客户端、CLI、虚拟化或双层代理中的异常问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述 / Summary
+      description: 清晰描述遇到的问题及复现步骤
+      placeholder: 例如：在执行 vmdesk proxy set 热切换双层代理后，VM 内无法解析域名...
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: 环境体检输出 / `vmdesk doctor --json`
+      description: 请运行 `vmdesk doctor --json` 并粘贴输出（请勿包含任何代理密码或私钥）
+      render: json
+    validations:
+      required: true
+
+  - type: dropdown
+    id: accel
+    attributes:
+      label: 硬件加速模式 / Acceleration Mode
+      options:
+        - WHPX (BIOS VT-x / AMD-V 已开启)
+        - TCG 软件回退 (BIOS VT-x 未开启)
+        - 不确定 / Unknown
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志 / Relevant Logs
+      description: 可粘贴 `vmdesk vm logs <name> --type qemu --tail 80` 或 `serial` 日志（注意脱敏）
+      render: text
