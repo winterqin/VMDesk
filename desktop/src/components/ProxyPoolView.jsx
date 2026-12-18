@@ -8,6 +8,10 @@ import {
   Globe,
   ShieldCheck,
   Edit3,
+  Link2,
+  Server,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import { api } from '../api.js';
 
@@ -50,7 +54,7 @@ function parseProxyURL(raw) {
   }
 }
 
-const EMPTY_FORM = {
+const EMPTY_NODE = {
   name: '',
   role: 'exit',
   type: 'socks5',
@@ -59,79 +63,110 @@ const EMPTY_FORM = {
   username: '',
   password: '',
   uuid: '',
-  method: 'aes-256-gcm',
+  method: '2022-blake3-aes-256-gcm',
   tls: false,
   sni: '',
   region: '',
   note: '',
 };
 
-export default function ProxyPoolView({ nodes, onRefresh, notify }) {
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [showForm, setShowForm] = useState(false);
+const EMPTY_PROFILE = {
+  name: '',
+  mode: 'relay', // relay | direct
+  relay_node: '',
+  exit_node: '',
+  region: '',
+  note: '',
+};
+
+export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
+  const [nodeForm, setNodeForm] = useState(EMPTY_NODE);
+  const [showNodeForm, setShowNodeForm] = useState(false);
   const [quickUrl, setQuickUrl] = useState('');
-  const [pings, setPings] = useState({});
-  const [pinging, setPinging] = useState({});
-  const [filterRole, setFilterRole] = useState('all');
+  const [nodeFilter, setNodeFilter] = useState('all');
+
+  const [profForm, setProfForm] = useState(EMPTY_PROFILE);
+  const [showProfForm, setShowProfForm] = useState(false);
+  const [testingMap, setTestingMap] = useState({});
 
   const nodeList = Object.values(nodes || {}).sort((a, b) => a.name.localeCompare(b.name));
-  const relayCount = nodeList.filter((n) => n.role === 'relay').length;
-  const exitCount = nodeList.filter((n) => n.role === 'exit' || !n.role || n.role === 'any').length;
+  const profileList = Object.values(profiles || {}).sort((a, b) => a.name.localeCompare(b.name));
 
-  const filtered = nodeList.filter((n) => {
-    if (filterRole === 'all') return true;
-    const r = n.role || 'any';
-    return r === filterRole;
+  const relayNodes = nodeList.filter((n) => n.role === 'relay' || !n.role || n.role === 'any');
+  const exitNodes = nodeList.filter((n) => n.role === 'exit' || !n.role || n.role === 'any');
+
+  const filteredNodes = nodeList.filter((n) => {
+    if (nodeFilter === 'all') return true;
+    return (n.role || 'any') === nodeFilter;
   });
 
   function handleQuickParse() {
     const parsed = parseProxyURL(quickUrl);
     if (!parsed) {
-      notify('未能识别链接格式，示例：socks5://user:pass@1.2.3.4:1080#印尼出口');
+      notify('未能识别链接格式，示例：socks5://user:pass@1.2.3.4:1080#id-exit');
       return;
     }
-    setForm((prev) => ({
-      ...prev,
-      ...parsed,
-    }));
-    setShowForm(true);
-    notify('已自动识别并填入表单，请确认角色（中转/出口）后保存');
+    setNodeForm((prev) => ({ ...prev, ...parsed }));
+    setShowNodeForm(true);
+    notify('已自动识别并填入节点表单，请确认节点角色（中转/出口）后保存');
   }
 
-  async function handleSave(e) {
+  async function handleSaveNode(e) {
     e.preventDefault();
     try {
       await api.saveProxyNode({
-        ...form,
-        name: form.name.trim(),
-        server: form.server.trim(),
-        port: Number(form.port),
+        ...nodeForm,
+        name: nodeForm.name.trim(),
+        server: nodeForm.server.trim(),
+        port: Number(nodeForm.port),
       });
       await onRefresh();
-      setForm(EMPTY_FORM);
+      setNodeForm(EMPTY_NODE);
       setQuickUrl('');
-      setShowForm(false);
-      notify(`节点 "${form.name.trim()}" 已保存到全局代理池`);
+      setShowNodeForm(false);
+      notify(`底层节点 "${nodeForm.name.trim()}" 已保存`);
     } catch (err) {
-      notify(`保存失败: ${err.message}`);
+      notify(`保存节点失败: ${err.message}`);
     }
   }
 
-  async function handlePing(name) {
-    setPinging((p) => ({ ...p, [name]: true }));
+  async function handleSaveProfile(e) {
+    e.preventDefault();
     try {
-      const res = await api.pingProxyNode(name);
-      setPings((p) => ({ ...p, [name]: res }));
+      await api.saveProxyProfile({
+        ...profForm,
+        name: profForm.name.trim(),
+        relay_node: profForm.mode === 'relay' ? profForm.relay_node : '',
+      });
+      await onRefresh();
+      setProfForm(EMPTY_PROFILE);
+      setShowProfForm(false);
+      notify(`代理线路 "${profForm.name.trim()}" 已创建，可直接测速并分配给虚拟机`);
     } catch (err) {
-      setPings((p) => ({ ...p, [name]: { reachable: false, error: err.message } }));
-    } finally {
-      setPinging((p) => ({ ...p, [name]: false }));
+      notify(`保存代理线路失败: ${err.message}`);
     }
   }
 
-  async function handlePingAll() {
-    for (const n of nodeList) {
-      handlePing(n.name);
+  async function handleTestProfile(name) {
+    setTestingMap((m) => ({ ...m, [name]: true }));
+    try {
+      const res = await api.testProxyProfile(name);
+      await onRefresh();
+      if (res.result?.ok) {
+        notify(`线路 "${name}" 通畅：${res.result.latency_ms} ms · ${res.result.ip} (${res.result.country})`);
+      } else {
+        notify(`线路 "${name}" 测速失败：${res.result?.error || '超时'}`);
+      }
+    } catch (err) {
+      notify(`测速失败: ${err.message}`);
+    } finally {
+      setTestingMap((m) => ({ ...m, [name]: false }));
+    }
+  }
+
+  async function handleTestAllProfiles() {
+    for (const p of profileList) {
+      handleTestProfile(p.name);
     }
   }
 
@@ -140,286 +175,246 @@ export default function ProxyPoolView({ nodes, onRefresh, notify }) {
       <div className="page-inner">
         <div className="page-header">
           <div>
-            <div className="page-title">全局代理节点池</div>
+            <div className="page-title">代理池与链路测速</div>
             <div className="page-desc">
-              在此统一管理你的「中转节点」与「出口节点」；回到任意虚拟机里直接下拉选用，支持多开独立出口与运行中热切换。
+              先在下方录入「中转节点」与「出口节点」，再在上方组合成成品「代理线路」（单出口 或 中转→出口）并做真实全链路测速；虚拟机里直接选用配好的代理即可。
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            {nodeList.length > 0 && (
-              <button className="btn" onClick={handlePingAll}>
-                <Activity size={14} /> 全部测速
+            {profileList.length > 0 && (
+              <button className="btn" onClick={handleTestAllProfiles}>
+                <Activity size={14} /> 全部链路测速
               </button>
             )}
             <button
               className="btn btn-primary"
               onClick={() => {
-                setForm(EMPTY_FORM);
-                setShowForm((v) => !v);
+                setProfForm({
+                  ...EMPTY_PROFILE,
+                  relay_node: relayNodes[0]?.name || '',
+                  exit_node: exitNodes[0]?.name || '',
+                });
+                setShowProfForm((v) => !v);
               }}
             >
-              <Plus size={14} /> 新增节点
+              <Link2 size={14} /> 组合新代理
             </button>
           </div>
         </div>
 
-        {/* 概览 + 链路图示 */}
-        <div className="grid-3">
-          <div className="card">
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>全局节点总数</div>
-            <div style={{ fontSize: 24, fontWeight: 700 }}>{nodeList.length}</div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>一处维护，所有工作区共享调用</div>
-          </div>
-          <div className="card">
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>中转节点 (Relay)</div>
-            <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--blue)' }}>{relayCount}</div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>用于加速链路、转发至目标国出口</div>
-          </div>
-          <div className="card">
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>可用出口节点 (Exit)</div>
-            <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--green)' }}>{exitCount}</div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>决定虚拟机对外展示的真实国家 IP</div>
-          </div>
-        </div>
-
-        <div className="chain-visual">
-          <span className="chain-node">独立虚拟机 (10.88.0.2)</span>
-          <ArrowRight size={14} color="var(--text-muted)" />
-          <span className="chain-node relay">第一层：中转节点（可选）</span>
-          <ArrowRight size={14} color="var(--text-muted)" />
-          <span className="chain-node exit">第二层：目标国出口节点</span>
-          <ArrowRight size={14} color="var(--text-muted)" />
-          <span className="chain-node">目标网站（零 IP/DNS 泄漏）</span>
-        </div>
-
-        {/* 快速粘贴导入条 */}
-        <div className="card" style={{ gap: 8 }}>
-          <div style={{ fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Wand2 size={14} color="var(--accent)" /> 快捷导入：粘贴代理链接自动识别
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              className="input mono"
-              placeholder="粘贴例如 socks5://user:pass@1.2.3.4:1080#id-exit 或 http://..."
-              value={quickUrl}
-              onChange={(e) => setQuickUrl(e.target.value)}
-            />
-            <button className="btn btn-primary" onClick={handleQuickParse}>
-              识别填充
-            </button>
-          </div>
-        </div>
-
-        {/* 新增/编辑表单 */}
-        {showForm && (
-          <form className="card" onSubmit={handleSave}>
-            <div style={{ fontSize: 14, fontWeight: 700 }}>
-              {form.created_at ? `编辑节点：${form.name}` : '添加新代理节点'}
+        {/* 一、成品代理线路（主区块：中转+出口 或 单出口 + 真实全链路测速） */}
+        <div className="card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Globe size={16} color="var(--accent)" /> 已配置代理线路 ({profileList.length})
             </div>
-            <div className="grid-3">
-              <div className="field">
-                <label>节点名称（唯一标识）</label>
-                <input
-                  className="input"
-                  placeholder="如 hk-relay 或 id-isp"
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label>节点角色</label>
-                <select className="select" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
-                  <option value="exit">出口节点（Exit，决定最终 IP）</option>
-                  <option value="relay">中转节点（Relay，第一跳加速）</option>
-                  <option value="any">通用节点（中转/出口皆可选）</option>
-                </select>
-              </div>
-              <div className="field">
-                <label>协议类型</label>
-                <select className="select" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
-                  <option value="socks5">SOCKS5</option>
-                  <option value="http">HTTP / HTTPS</option>
-                  <option value="shadowsocks">Shadowsocks</option>
-                  <option value="vless">VLESS</option>
-                  <option value="vmess">VMess</option>
-                  <option value="trojan">Trojan</option>
-                  <option value="hysteria2">Hysteria2</option>
-                </select>
-              </div>
-            </div>
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              真实经由 sing-box 穿透测速，返回端到端延迟与真实出口 IP
+            </span>
+          </div>
 
-            <div className="grid-3">
-              <div className="field">
-                <label>服务器地址 (IP / 域名)</label>
-                <input
-                  className="input mono"
-                  placeholder="1.2.3.4"
-                  value={form.server}
-                  onChange={(e) => setForm({ ...form, server: e.target.value })}
-                  required
-                />
+          {showProfForm && (
+            <form className="card-subtle" onSubmit={handleSaveProfile}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>
+                {profForm.created_at ? `编辑代理线路：${profForm.name}` : '组合一条新的代理线路'}
               </div>
-              <div className="field">
-                <label>端口</label>
-                <input
-                  className="input mono"
-                  type="number"
-                  value={form.port}
-                  onChange={(e) => setForm({ ...form, port: e.target.value })}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label>国家/地区标签（便于识别）</label>
-                <input
-                  className="input"
-                  placeholder="如 ID / US / HK / SG"
-                  value={form.region}
-                  onChange={(e) => setForm({ ...form, region: e.target.value })}
-                />
-              </div>
-            </div>
 
-            <div className="grid-3">
-              {(form.type === 'vless' || form.type === 'vmess') ? (
+              <div className="grid-3">
                 <div className="field">
-                  <label>UUID</label>
-                  <input
-                    className="input mono"
-                    value={form.uuid}
-                    onChange={(e) => setForm({ ...form, uuid: e.target.value })}
-                  />
-                </div>
-              ) : form.type === 'shadowsocks' ? (
-                <div className="field">
-                  <label>加密方式 (Cipher / Method)</label>
-                  <input
-                    className="input mono"
-                    placeholder="2022-blake3-aes-256-gcm"
-                    value={form.method}
-                    onChange={(e) => setForm({ ...form, method: e.target.value })}
-                  />
-                </div>
-              ) : (
-                <div className="field">
-                  <label>用户名（可选）</label>
+                  <label>代理名称</label>
                   <input
                     className="input"
-                    value={form.username}
-                    onChange={(e) => setForm({ ...form, username: e.target.value })}
+                    placeholder="例如 美国美东-双层 / id-dual"
+                    value={profForm.name}
+                    onChange={(e) => setProfForm({ ...profForm, name: e.target.value })}
+                    required
                   />
                 </div>
-              )}
-              <div className="field">
-                <label>密码 / 密钥（可选）</label>
-                <input
-                  className="input"
-                  type="password"
-                  value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                />
+                <div className="field">
+                  <label>链路结构</label>
+                  <select
+                    className="select"
+                    value={profForm.mode}
+                    onChange={(e) => setProfForm({ ...profForm, mode: e.target.value })}
+                  >
+                    <option value="relay">双层链路（中转节点 → 出口节点）</option>
+                    <option value="direct">单层链路（直连出口节点）</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>地区标签（可选）</label>
+                  <input
+                    className="input"
+                    placeholder="如 US / ID"
+                    value={profForm.region}
+                    onChange={(e) => setProfForm({ ...profForm, region: e.target.value })}
+                  />
+                </div>
               </div>
+
+              <div className="grid-2">
+                {profForm.mode === 'relay' && (
+                  <div className="field">
+                    <label>第一层：选择中转节点</label>
+                    <select
+                      className="select"
+                      value={profForm.relay_node}
+                      onChange={(e) => setProfForm({ ...profForm, relay_node: e.target.value })}
+                      required
+                    >
+                      <option value="">-- 选择中转节点 --</option>
+                      {relayNodes.map((n) => (
+                        <option key={n.name} value={n.name}>
+                          {n.name} ({n.type} · {n.server}:{n.port})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="field">
+                  <label>{profForm.mode === 'relay' ? '第二层：选择出口节点' : '选择出口节点'}</label>
+                  <select
+                    className="select"
+                    value={profForm.exit_node}
+                    onChange={(e) => setProfForm({ ...profForm, exit_node: e.target.value })}
+                    required
+                  >
+                    <option value="">-- 选择出口节点 --</option>
+                    {exitNodes.map((n) => (
+                      <option key={n.name} value={n.name}>
+                        {n.name} ({n.type} · {n.server}:{n.port})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               <div className="field">
                 <label>备注（可选）</label>
                 <input
                   className="input"
-                  placeholder="如 印尼静态家宽"
-                  value={form.note}
-                  onChange={(e) => setForm({ ...form, note: e.target.value })}
+                  placeholder="例如：美东 Comcast 家宽，适合 Claude / 美区账号"
+                  value={profForm.note}
+                  onChange={(e) => setProfForm({ ...profForm, note: e.target.value })}
                 />
               </div>
-            </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="btn" onClick={() => setShowForm(false)}>取消</button>
-              <button type="submit" className="btn btn-primary">保存到代理池</button>
-            </div>
-          </form>
-        )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn btn-sm" onClick={() => setShowProfForm(false)}>取消</button>
+                <button type="submit" className="btn btn-primary btn-sm">保存代理线路</button>
+              </div>
+            </form>
+          )}
 
-        {/* 节点列表 */}
-        <div className="card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Globe size={15} color="var(--accent)" /> 节点列表 ({filtered.length})
-            </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              {[
-                { k: 'all', label: '全部' },
-                { k: 'relay', label: '中转' },
-                { k: 'exit', label: '出口' },
-                { k: 'any', label: '通用' },
-              ].map((f) => (
-                <button
-                  key={f.k}
-                  className={`btn btn-sm ${filterRole === f.k ? 'btn-active' : 'btn-ghost'}`}
-                  onClick={() => setFilterRole(f.k)}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {filtered.length === 0 ? (
-            <div style={{ padding: '28px 12px', textAlign: 'center', color: 'var(--text-muted)' }}>
-              暂无代理节点。点击右上角「新增节点」，或直接在上方粘贴 <span className="mono">socks5://...</span> 链接一键导入。
+          {profileList.length === 0 ? (
+            <div style={{ padding: '24px 12px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              还没有组合好的代理线路。点击右上角「组合新代理」，把下面的中转节点和出口节点配成一条代理即可测速与分配给 VM。
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {filtered.map((n) => {
-                const ping = pings[n.name];
-                const roleLabel = n.role === 'relay' ? '中转' : n.role === 'exit' ? '出口' : '通用';
-                const roleTone = n.role === 'relay' ? 'blue' : n.role === 'exit' ? 'green' : 'amber';
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {profileList.map((prof) => {
+                const lt = prof.last_test;
+                const isTesting = Boolean(testingMap[prof.name]);
                 return (
-                  <div key={n.name} className="list-row">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                      <span className={`pill ${roleTone}`}>{roleLabel}</span>
-                      <div>
-                        <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span>{n.name}</span>
-                          {n.region && <span className="pill">{n.region}</span>}
-                          <span className="pill">{n.type.toUpperCase()}</span>
-                        </div>
-                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                          {n.server}:{n.port} {n.note ? `· ${n.note}` : ''}
-                        </div>
+                  <div
+                    key={prof.name}
+                    className="list-row"
+                    style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8, padding: '12px 14px' }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 700, fontSize: 14 }}>{prof.name}</span>
+                        {prof.region && <span className="pill amber">{prof.region}</span>}
+                        <span className={`pill ${prof.mode === 'relay' ? 'blue' : 'green'}`}>
+                          {prof.mode === 'relay' ? '双层中转' : '单层出口'}
+                        </span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                          {prof.mode === 'relay' && (
+                            <>
+                              <span className="chain-node relay" style={{ padding: '2px 7px', fontSize: 11 }}>
+                                中转: {prof.relay_node}
+                              </span>
+                              <ArrowRight size={12} color="var(--text-muted)" />
+                            </>
+                          )}
+                          <span className="chain-node exit" style={{ padding: '2px 7px', fontSize: 11 }}>
+                            出口: {prof.exit_node}
+                          </span>
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <button
+                          className="btn btn-primary btn-sm"
+                          disabled={isTesting}
+                          onClick={() => handleTestProfile(prof.name)}
+                        >
+                          <Activity size={12} /> {isTesting ? '全链路测速中...' : '链路测速'}
+                        </button>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setProfForm({ ...EMPTY_PROFILE, ...prof });
+                            setShowProfForm(true);
+                          }}
+                        >
+                          <Edit3 size={12} />
+                        </button>
+                        <button
+                          className="btn btn-danger btn-sm"
+                          onClick={async () => {
+                            await api.removeProxyProfile(prof.name);
+                            await onRefresh();
+                            notify(`已删除代理线路 ${prof.name}`);
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      {ping && (
-                        <span className={`pill ${ping.reachable ? 'green' : 'red'}`}>
-                          {ping.reachable ? `${ping.latency_ms} ms` : '不可达'}
+                    {/* 测速结果展示行 */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        fontSize: 11.5,
+                        color: 'var(--text-secondary)',
+                        paddingTop: 6,
+                        borderTop: '1px dashed var(--border-soft)',
+                      }}
+                    >
+                      {lt ? (
+                        lt.ok ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span className="pill green">
+                              <CheckCircle2 size={11} /> {lt.latency_ms} ms
+                            </span>
+                            <span className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                              {lt.ip}
+                            </span>
+                            <span>{lt.country} · {lt.city}</span>
+                            <span style={{ color: 'var(--text-muted)' }}>{lt.org}</span>
+                            {lt.timezone && <span className="pill">时区: {lt.timezone}</span>}
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--red)' }}>
+                            <AlertCircle size={13} /> 链路不可用：{lt.error}
+                          </div>
+                        )
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {prof.note || '尚未测速，点击右侧「链路测速」验证端到端延迟与真实出口 IP。'}
                         </span>
                       )}
-                      <button
-                        className="btn btn-sm"
-                        disabled={pinging[n.name]}
-                        onClick={() => handlePing(n.name)}
-                      >
-                        <Activity size={12} /> {pinging[n.name] ? '测速中...' : '测连通'}
-                      </button>
-                      <button
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setForm({ ...EMPTY_FORM, ...n });
-                          setShowForm(true);
-                        }}
-                      >
-                        <Edit3 size={12} />
-                      </button>
-                      <button
-                        className="btn btn-danger btn-sm"
-                        onClick={async () => {
-                          await api.removeProxyNode(n.name);
-                          await onRefresh();
-                          notify(`已删除节点 ${n.name}`);
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      {lt?.tested_at && (
+                        <span style={{ fontSize: 10.5, color: 'var(--text-muted)', flexShrink: 0 }}>
+                          {lt.tested_at.slice(11, 19)}
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -428,9 +423,200 @@ export default function ProxyPoolView({ nodes, onRefresh, notify }) {
           )}
         </div>
 
+        {/* 二、底层节点库（原料：中转节点 / 出口节点） */}
+        <div className="card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Server size={15} color="var(--text-secondary)" /> 底层节点库 ({nodeList.length})
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {[
+                { k: 'all', label: '全部' },
+                { k: 'relay', label: '中转节点' },
+                { k: 'exit', label: '出口节点' },
+              ].map((f) => (
+                <button
+                  key={f.k}
+                  className={`btn btn-sm ${nodeFilter === f.k ? 'btn-active' : 'btn-ghost'}`}
+                  onClick={() => setNodeFilter(f.k)}
+                >
+                  {f.label}
+                </button>
+              ))}
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  setNodeForm(EMPTY_NODE);
+                  setShowNodeForm((v) => !v);
+                }}
+              >
+                <Plus size={13} /> 添加底层节点
+              </button>
+            </div>
+          </div>
+
+          {/* 粘贴链接快速导入节点 */}
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              className="input mono"
+              placeholder="快捷导入节点：粘贴 socks5://user:pass@1.2.3.4:1080#id-exit 或 http://..."
+              value={quickUrl}
+              onChange={(e) => setQuickUrl(e.target.value)}
+            />
+            <button className="btn btn-sm" onClick={handleQuickParse}>
+              <Wand2 size={12} /> 识别填充
+            </button>
+          </div>
+
+          {showNodeForm && (
+            <form className="card-subtle" onSubmit={handleSaveNode}>
+              <div style={{ fontSize: 13, fontWeight: 700 }}>
+                {nodeForm.created_at ? `编辑节点：${nodeForm.name}` : '添加底层节点（中转 / 出口）'}
+              </div>
+              <div className="grid-3">
+                <div className="field">
+                  <label>节点名称</label>
+                  <input
+                    className="input"
+                    placeholder="如 us-relay / us-exit"
+                    value={nodeForm.name}
+                    onChange={(e) => setNodeForm({ ...nodeForm, name: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label>节点角色</label>
+                  <select className="select" value={nodeForm.role} onChange={(e) => setNodeForm({ ...nodeForm, role: e.target.value })}>
+                    <option value="exit">出口节点 (Exit)</option>
+                    <option value="relay">中转节点 (Relay)</option>
+                    <option value="any">通用节点</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>协议</label>
+                  <select className="select" value={nodeForm.type} onChange={(e) => setNodeForm({ ...nodeForm, type: e.target.value })}>
+                    <option value="socks5">SOCKS5</option>
+                    <option value="http">HTTP / HTTPS</option>
+                    <option value="shadowsocks">Shadowsocks</option>
+                    <option value="vless">VLESS</option>
+                    <option value="vmess">VMess</option>
+                    <option value="trojan">Trojan</option>
+                    <option value="hysteria2">Hysteria2</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid-3">
+                <div className="field">
+                  <label>服务器地址</label>
+                  <input
+                    className="input mono"
+                    value={nodeForm.server}
+                    onChange={(e) => setNodeForm({ ...nodeForm, server: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label>端口</label>
+                  <input
+                    className="input mono"
+                    type="number"
+                    value={nodeForm.port}
+                    onChange={(e) => setNodeForm({ ...nodeForm, port: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label>地区标签</label>
+                  <input
+                    className="input"
+                    placeholder="US / ID / HK"
+                    value={nodeForm.region}
+                    onChange={(e) => setNodeForm({ ...nodeForm, region: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div className="grid-3">
+                {(nodeForm.type === 'vless' || nodeForm.type === 'vmess') ? (
+                  <div className="field">
+                    <label>UUID</label>
+                    <input className="input mono" value={nodeForm.uuid} onChange={(e) => setNodeForm({ ...nodeForm, uuid: e.target.value })} />
+                  </div>
+                ) : nodeForm.type === 'shadowsocks' ? (
+                  <div className="field">
+                    <label>加密方式 (Method)</label>
+                    <input className="input mono" value={nodeForm.method} onChange={(e) => setNodeForm({ ...nodeForm, method: e.target.value })} />
+                  </div>
+                ) : (
+                  <div className="field">
+                    <label>用户名（可选）</label>
+                    <input className="input" value={nodeForm.username} onChange={(e) => setNodeForm({ ...nodeForm, username: e.target.value })} />
+                  </div>
+                )}
+                <div className="field">
+                  <label>密码 / 密钥</label>
+                  <input className="input" type="password" value={nodeForm.password} onChange={(e) => setNodeForm({ ...nodeForm, password: e.target.value })} />
+                </div>
+                <div className="field">
+                  <label>备注</label>
+                  <input className="input" value={nodeForm.note} onChange={(e) => setNodeForm({ ...nodeForm, note: e.target.value })} />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn btn-sm" onClick={() => setShowNodeForm(false)}>取消</button>
+                <button type="submit" className="btn btn-primary btn-sm">保存节点</button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid-2">
+            {filteredNodes.map((n) => {
+              const roleLabel = n.role === 'relay' ? '中转' : n.role === 'exit' ? '出口' : '通用';
+              const roleTone = n.role === 'relay' ? 'blue' : n.role === 'exit' ? 'green' : 'amber';
+              return (
+                <div key={n.name} className="list-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className={`pill ${roleTone}`}>{roleLabel}</span>
+                      <span>{n.name}</span>
+                      {n.region && <span className="pill">{n.region}</span>}
+                    </div>
+                    <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                      {n.type} · {n.server}:{n.port}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setNodeForm({ ...EMPTY_NODE, ...n });
+                        setShowNodeForm(true);
+                      }}
+                    >
+                      <Edit3 size={12} />
+                    </button>
+                    <button
+                      className="btn btn-danger btn-sm"
+                      onClick={async () => {
+                        await api.removeProxyNode(n.name);
+                        await onRefresh();
+                        notify(`已删除底层节点 ${n.name}`);
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
         <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
           <ShieldCheck size={13} color="var(--green)" />
-          提示：代理凭证仅保存在本机 E:\VMDesk\config.json，所有虚拟机均通过宿主机独立虚拟网关出站，内部软件无法绕过。
+          说明：单独测试海外出口节点常受本机网络/TUN 干扰；将中转与出口组合成「代理线路」后点「链路测速」，可得到真实的端到端延迟与对外 IP。
         </div>
       </div>
     </div>

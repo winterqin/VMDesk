@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Reusable **Proxy Profiles** (`vmdesk proxy profile add|list|remove|test`, `/api/proxy/profiles`, and Desktop Proxy Pool UI) with real end-to-end sing-box latency & egress verification.
+- Per-VM **Display & Performance Controls** (`DisplayConfig`, live `xrandr` fixed/auto resolution switching, VNC quality/scale controls, and one-click XFCE/Firefox performance optimization).
+- Unit tests covering `config`, `api` daemon handlers, `netgw` isolation & concurrency, and `proxy` outbound generation.
 - Repository engineering guardrails: `.githooks/pre-commit`, `scripts/install-hooks.ps1`, `scripts/wt.ps1`, `scripts/check-docs-guard.ps1`, and `scripts/verify-e2e.ps1`.
 - Architecture Decision Records (`docs/DECISIONS.md`) and Troubleshooting Playbook (`docs/TROUBLESHOOTING.md`).
 - CI upgrades: docs/link/redline guard, Electron main/preload syntax verification, and race-detector-enabled Go test execution when `gcc` is available.

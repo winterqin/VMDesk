@@ -16,6 +16,7 @@ import (
 	"vmdesk/internal/desktop"
 	"vmdesk/internal/doctor"
 	"vmdesk/internal/image"
+	"vmdesk/internal/proxy"
 	"vmdesk/internal/qemu"
 	"vmdesk/internal/share"
 	"vmdesk/internal/vncproxy"
@@ -66,6 +67,25 @@ func NewDaemon(p config.Paths, addr string, gw GatewayController) *Daemon {
 	}
 }
 
+// Handler 构建完整 Daemon HTTP 路由（便于 ListenAndServe 与 httptest 单元测试共用）。
+func (d *Daemon) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", d.handleHealth)
+	mux.HandleFunc("/api/doctor", d.handleDoctor)
+	mux.HandleFunc("/api/images", d.handleImages)
+	mux.HandleFunc("/api/images/pull", d.handleImagePull)
+	mux.HandleFunc("/api/vms", d.handleVMs)
+	mux.HandleFunc("/api/vms/", d.handleVMSub)
+	mux.HandleFunc("/api/proxy/nodes", d.handleProxyNodes)
+	mux.HandleFunc("/api/proxy/nodes/", d.handleProxyNodeSub)
+	mux.HandleFunc("/api/proxy/profiles", d.handleProxyProfiles)
+	mux.HandleFunc("/api/proxy/profiles/", d.handleProxyProfileSub)
+	mux.HandleFunc("/api/jobs/", d.handleJob)
+	mux.HandleFunc("/api/guest/", d.handleGuestAgent)
+	mux.HandleFunc("/ws/vms/", d.handleVNCWS)
+	return withCORS(mux)
+}
+
 func (d *Daemon) ListenAndServe() error {
 	if err := d.paths.EnsureBaseDirs(); err != nil {
 		return err
@@ -79,22 +99,9 @@ func (d *Daemon) ListenAndServe() error {
 		}
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/health", d.handleHealth)
-	mux.HandleFunc("/api/doctor", d.handleDoctor)
-	mux.HandleFunc("/api/images", d.handleImages)
-	mux.HandleFunc("/api/images/pull", d.handleImagePull)
-	mux.HandleFunc("/api/vms", d.handleVMs)
-	mux.HandleFunc("/api/vms/", d.handleVMSub)
-	mux.HandleFunc("/api/proxy/nodes", d.handleProxyNodes)
-	mux.HandleFunc("/api/proxy/nodes/", d.handleProxyNodeSub)
-	mux.HandleFunc("/api/jobs/", d.handleJob)
-	mux.HandleFunc("/api/guest/", d.handleGuestAgent)
-	mux.HandleFunc("/ws/vms/", d.handleVNCWS)
-
 	srv := &http.Server{
 		Addr:              d.addr,
-		Handler:           withCORS(mux),
+		Handler:           d.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return srv.ListenAndServe()
@@ -504,6 +511,12 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 	case "proxy":
 		d.handleVMProxy(w, r, name, parts[2:])
 
+	case "config":
+		d.handleVMConfigUpdate(w, r, name)
+
+	case "optimize-desktop":
+		d.handleOptimizeDesktop(w, r, name)
+
 	case "vnc-ready":
 		rt, err := config.LoadVMRuntime(d.paths, name)
 		if err != nil {
@@ -751,6 +764,269 @@ func (d *Daemon) handleProxyNodeSub(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "removed": nodeName})
 }
 
+func (d *Daemon) handleProxyProfiles(w http.ResponseWriter, r *http.Request) {
+	gcfg, err := config.LoadGlobalConfig(d.paths)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, 200, map[string]any{"ok": true, "profiles": gcfg.ProxyProfiles})
+	case http.MethodPost:
+		var prof config.ProxyProfile
+		if err := json.NewDecoder(r.Body).Decode(&prof); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		prof.Name = strings.TrimSpace(prof.Name)
+		if prof.Name == "" || prof.ExitNode == "" {
+			writeErr(w, 400, fmt.Errorf("代理名称与出口节点不能为空"))
+			return
+		}
+		if strings.ContainsAny(prof.Name, `/\`) || strings.Contains(prof.Name, "..") {
+			writeErr(w, 400, fmt.Errorf("代理名称不能包含路径分隔符或 '..'"))
+			return
+		}
+		if prof.Mode == "" {
+			if prof.RelayNode != "" {
+				prof.Mode = "relay"
+			} else {
+				prof.Mode = "direct"
+			}
+		}
+		if _, ok := gcfg.ProxyNodes[prof.ExitNode]; !ok {
+			writeErr(w, 400, fmt.Errorf("出口节点 %q 不存在于节点库", prof.ExitNode))
+			return
+		}
+		if prof.Mode == "relay" {
+			if _, ok := gcfg.ProxyNodes[prof.RelayNode]; !ok {
+				writeErr(w, 400, fmt.Errorf("中转节点 %q 不存在于节点库", prof.RelayNode))
+				return
+			}
+		} else {
+			prof.RelayNode = ""
+		}
+		if old, exists := gcfg.ProxyProfiles[prof.Name]; exists && prof.LastTest == nil {
+			prof.LastTest = old.LastTest
+		}
+		if prof.CreatedAt == "" {
+			prof.CreatedAt = config.NowRFC3339()
+		}
+		gcfg.ProxyProfiles[prof.Name] = prof
+		if err := config.SaveGlobalConfig(d.paths, gcfg); err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "profile": prof})
+	default:
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+	}
+}
+
+func (d *Daemon) handleProxyProfileSub(w http.ResponseWriter, r *http.Request) {
+	trimmed := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/proxy/profiles/"), "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeErr(w, 404, fmt.Errorf("missing profile name"))
+		return
+	}
+	profName := parts[0]
+	gcfg, err := config.LoadGlobalConfig(d.paths)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+
+	// POST /api/proxy/profiles/{name}/test — 真实走 sing-box 跑通整条代理链路测速与查出口 IP
+	if len(parts) == 2 && parts[1] == "test" && r.Method == http.MethodPost {
+		prof, ok := gcfg.ProxyProfiles[profName]
+		if !ok {
+			writeErr(w, 404, fmt.Errorf("代理线路 %q 不存在", profName))
+			return
+		}
+		res := proxy.TestProfile(d.paths, prof, gcfg)
+		prof.LastTest = &res
+		gcfg.ProxyProfiles[profName] = prof
+		_ = config.SaveGlobalConfig(d.paths, gcfg)
+		writeJSON(w, 200, map[string]any{"ok": true, "profile": prof, "result": res})
+		return
+	}
+
+	if r.Method != http.MethodDelete {
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+		return
+	}
+	delete(gcfg.ProxyProfiles, profName)
+	_ = config.SaveGlobalConfig(d.paths, gcfg)
+	writeJSON(w, 200, map[string]any{"ok": true, "removed": profName})
+}
+
+func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, name string) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+		return
+	}
+	vm, err := config.LoadVMConfig(d.paths, name)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	var req struct {
+		CPUs      *int                  `json:"cpus"`
+		MemoryMB  *int                  `json:"memory_mb"`
+		Timezone  *string               `json:"timezone"`
+		Locale    *string               `json:"locale"`
+		RegionTag *string               `json:"region_tag"`
+		Display   *config.DisplayConfig `json:"display"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+
+	tzChanged := false
+	if req.CPUs != nil && *req.CPUs >= 1 && *req.CPUs <= 16 {
+		vm.CPUs = *req.CPUs
+	}
+	if req.MemoryMB != nil && *req.MemoryMB >= 1024 && *req.MemoryMB <= 32768 {
+		vm.MemoryMB = *req.MemoryMB
+	}
+	if req.Timezone != nil && strings.TrimSpace(*req.Timezone) != "" {
+		tz := strings.TrimSpace(*req.Timezone)
+		if !isSafeTimezone(tz) {
+			writeErr(w, 400, fmt.Errorf("invalid timezone %q", tz))
+			return
+		}
+		if tz != vm.Timezone {
+			vm.Timezone = tz
+			tzChanged = true
+		}
+	}
+	if req.Locale != nil && strings.TrimSpace(*req.Locale) != "" {
+		vm.Locale = strings.TrimSpace(*req.Locale)
+	}
+	if req.RegionTag != nil {
+		vm.RegionTag = strings.TrimSpace(*req.RegionTag)
+	}
+	resChanged := false
+	if req.Display != nil {
+		if req.Display.ResolutionMode == "fixed" && (req.Display.Width < 640 || req.Display.Width > 7680 || req.Display.Height < 480 || req.Display.Height > 4320) {
+			writeErr(w, 400, fmt.Errorf("invalid fixed resolution %dx%d", req.Display.Width, req.Display.Height))
+			return
+		}
+		vm.Display = *req.Display
+		if vm.Display.ResolutionMode == "fixed" && vm.Display.Width >= 640 && vm.Display.Height >= 480 {
+			resChanged = true
+		}
+	}
+
+	if err := config.SaveVMConfig(d.paths, vm); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+
+	appliedLive := []string{}
+	if qemu.IsRunning(d.paths, name) {
+		if tzChanged {
+			_, _, code, err := qemu.ExecSSH(d.paths, name, fmt.Sprintf("sudo timedatectl set-timezone %q", vm.Timezone), 12*time.Second)
+			if err == nil && code == 0 {
+				appliedLive = append(appliedLive, "timezone")
+			}
+		}
+		if resChanged {
+			if err := applyLiveResolution(d.paths, name, vm.Display.Width, vm.Display.Height); err == nil {
+				appliedLive = append(appliedLive, fmt.Sprintf("resolution:%dx%d", vm.Display.Width, vm.Display.Height))
+			}
+		}
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"ok":           true,
+		"vm":           vm,
+		"applied_live": appliedLive,
+	})
+}
+
+func applyLiveResolution(p config.Paths, name string, w, h int) error {
+	// 先尝试匹配已有 xrandr 模式，不存在则用 cvt 生成并添加到 VNC-0 实时切换
+	cmd := fmt.Sprintf(`set -e
+export DISPLAY=:1
+MODE="%dx%d"
+if xrandr | grep -q " ${MODE} "; then
+  xrandr --output VNC-0 --mode "$MODE"
+else
+  MODELINE=$(cvt %d %d 60 | awk '/Modeline/{$1=""; sub(/^ /,""); print}')
+  MNAME=$(echo "$MODELINE" | awk '{print $1}')
+  xrandr --newmode $MODELINE 2>/dev/null || true
+  xrandr --addmode VNC-0 "$MNAME" 2>/dev/null || true
+  xrandr --output VNC-0 --mode "$MNAME"
+fi`, w, h, w, h)
+	_, stderr, code, err := qemu.ExecSSH(p, name, cmd, 12*time.Second)
+	if err != nil || code != 0 {
+		return fmt.Errorf("xrandr failed (code=%d): %v %s", code, err, stderr)
+	}
+	return nil
+}
+
+func (d *Daemon) handleOptimizeDesktop(w http.ResponseWriter, r *http.Request, name string) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+		return
+	}
+	vm, err := config.LoadVMConfig(d.paths, name)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	if !qemu.IsRunning(d.paths, name) {
+		writeErr(w, 400, fmt.Errorf("vm %q is not running", name))
+		return
+	}
+	script := `set -e
+export DISPLAY=:1
+# 1) 关闭 XFCE 窗口透明/阴影合成特效（软渲染下拖动窗口提速明显）
+xfconf-query -c xfwm4 -p /general/use_compositing -s false 2>/dev/null || true
+xfconf-query -c xfwm4 -p /general/show_frame_shadow -s false 2>/dev/null || true
+xfconf-query -c xfwm4 -p /general/show_popup_shadow -s false 2>/dev/null || true
+xfconf-query -c xfwm4 -p /general/box_move -s true 2>/dev/null || true
+
+# 2) 为 Firefox 写入面向 VNC 的流畅配置（关平滑滚动与动画、减少无谓全屏重绘）
+sudo mkdir -p /etc/firefox
+sudo tee /etc/firefox/syspref.js >/dev/null <<'EOF'
+pref("general.smoothScroll", false);
+pref("toolkit.cosmeticAnimations.enabled", false);
+pref("ui.prefersReducedMotion", 1);
+pref("gfx.webrender.software", true);
+pref("layers.acceleration.disabled", true);
+pref("browser.tabs.animate", false);
+pref("browser.download.animateNotifications", false);
+EOF
+
+for prof in /home/*/.mozilla/firefox/*.default* /home/*/.mozilla/firefox/*; do
+  if [ -d "$prof" ] && [ -f "$prof/prefs.js" ]; then
+    cat <<'EOF' > "$prof/user.js"
+user_pref("general.smoothScroll", false);
+user_pref("toolkit.cosmeticAnimations.enabled", false);
+user_pref("ui.prefersReducedMotion", 1);
+user_pref("gfx.webrender.software", true);
+user_pref("layers.acceleration.disabled", true);
+user_pref("browser.tabs.animate", false);
+EOF
+  fi
+done
+echo "DESKTOP_OPTIMIZED_OK"
+`
+	out, stderr, code, err := qemu.ExecSSH(d.paths, name, script, 20*time.Second)
+	if err != nil || code != 0 {
+		writeErr(w, 500, fmt.Errorf("optimize failed (code=%d): %v %s", code, err, stderr))
+		return
+	}
+	vm.Display.PerformanceMode = true
+	_ = config.SaveVMConfig(d.paths, vm)
+	writeJSON(w, 200, map[string]any{"ok": true, "output": strings.TrimSpace(out), "vm": vm})
+}
+
 func (d *Daemon) handleVMProxy(w http.ResponseWriter, r *http.Request, name string, rest []string) {
 	vm, err := config.LoadVMConfig(d.paths, name)
 	if err != nil {
@@ -785,6 +1061,16 @@ func (d *Daemon) handleVMProxy(w http.ResponseWriter, r *http.Request, name stri
 		if err != nil {
 			writeErr(w, 500, err)
 			return
+		}
+		if req.ProfileName != "" {
+			prof, ok := gcfg.ProxyProfiles[req.ProfileName]
+			if !ok {
+				writeErr(w, 400, fmt.Errorf("代理线路 %q 不存在", req.ProfileName))
+				return
+			}
+			req.Mode = prof.Mode
+			req.RelayNode = prof.RelayNode
+			req.ExitNode = prof.ExitNode
 		}
 		if req.Mode == "direct" || req.Mode == "relay" {
 			if _, ok := gcfg.ProxyNodes[req.ExitNode]; !ok {
@@ -873,4 +1159,17 @@ func errStr(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func isSafeTimezone(tz string) bool {
+	if tz == "" || len(tz) > 64 || strings.Contains(tz, "..") {
+		return false
+	}
+	for _, r := range tz {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '/' || r == '_' || r == '-' || r == '+'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

@@ -37,6 +37,7 @@ export default function App() {
   const [images, setImages] = useState([]);
   const [vms, setVms] = useState([]);
   const [proxyNodes, setProxyNodes] = useState({});
+  const [proxyProfiles, setProxyProfiles] = useState({});
 
   // VMware 风格顶部多标签页：默认停留在「主页」总览，完全由用户手动选择要打开/启动的 VM
   const [openTabs, setOpenTabs] = useState([]);
@@ -93,17 +94,19 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [docRes, imgRes, vmRes, nodeRes] = await Promise.all([
+      const [docRes, imgRes, vmRes, nodeRes, profRes] = await Promise.all([
         api.doctor(),
         api.listImages(),
         api.listVMs(),
         api.listProxyNodes(),
+        api.listProxyProfiles().catch(() => ({ profiles: {} })),
       ]);
       setDoctor(docRes.doctor);
       setImages(imgRes.images || []);
       const list = vmRes.vms || [];
       setVms(list);
       setProxyNodes(nodeRes.nodes || {});
+      setProxyProfiles(profRes.profiles || {});
 
       setOpenTabs((tabs) => tabs.filter((t) => list.some((v) => v.name === t)));
       setSelectedName((cur) => (cur && list.some((v) => v.name === cur) ? cur : ''));
@@ -279,6 +282,7 @@ export default function App() {
 
   function proxyLabelOf(vm) {
     const p = vm?.config?.proxy || {};
+    if (p.profile_name) return p.profile_name;
     if (p.mode === 'relay') return `${p.relay_node || '?'} → ${p.exit_node || '?'}`;
     if (p.mode === 'direct') return `出口: ${p.exit_node || '?'}`;
     return '系统直连';
@@ -499,7 +503,13 @@ export default function App() {
                     className={`btn btn-sm ${drawerMode === 'proxy' ? 'btn-active' : ''}`}
                     onClick={() => toggleDrawer('proxy')}
                   >
-                    <Shield size={13} /> 网络代理
+                    <Shield size={13} /> 代理线路
+                  </button>
+                  <button
+                    className={`btn btn-sm ${drawerMode === 'display' ? 'btn-active' : ''}`}
+                    onClick={() => toggleDrawer('display')}
+                  >
+                    <Monitor size={13} /> 显示分辨率
                   </button>
                   <button
                     className={`btn btn-sm ${drawerMode === 'share' ? 'btn-active' : ''}`}
@@ -546,6 +556,7 @@ export default function App() {
                       target={selectedVM.config.desktop_installed ? 'desktop' : 'console'}
                       desktopReady={selectedVM.config.desktop_installed ? isSelectedDesktopReady : true}
                       bootSeconds={bootSeconds}
+                      displayCfg={selectedVM.config.display}
                       reconnectNonce={reconnectNonce}
                       onReadyRef={rfbRef}
                       onShowLogs={() => {
@@ -722,7 +733,7 @@ export default function App() {
                 <WorkspaceDrawer
                   mode={drawerMode}
                   vm={selectedVM}
-                  proxyNodes={proxyNodes}
+                  proxyProfiles={proxyProfiles}
                   onClose={() => setDrawerMode(null)}
                   onRefresh={refreshAll}
                   onGoProxyPool={() => {
@@ -746,9 +757,14 @@ export default function App() {
         </>
       )}
 
-      {/* 页面 2：全局代理池（独立菜单页） */}
+      {/* 页面 2：全局代理池（成品代理线路 + 底层节点库） */}
       {navSection === 'proxies' && (
-        <ProxyPoolView nodes={proxyNodes} onRefresh={refreshAll} notify={notify} />
+        <ProxyPoolView
+          nodes={proxyNodes}
+          profiles={proxyProfiles}
+          onRefresh={refreshAll}
+          notify={notify}
+        />
       )}
 
       {/* 页面 3：母镜像模板库（独立菜单页） */}

@@ -3,11 +3,34 @@ import RFB from '@novnc/novnc';
 import { RefreshCw, Monitor, Sun, FileText } from 'lucide-react';
 import { api } from '../api.js';
 
+function applyDisplayToRFB(rfb, target, displayCfg) {
+  if (!rfb) return;
+  const scaleMode = displayCfg?.scale_mode || 'fit';
+  const resMode = displayCfg?.resolution_mode || 'auto';
+  const quality = displayCfg?.quality || 'balanced';
+
+  rfb.scaleViewport = scaleMode !== 'native';
+  rfb.resizeSession = target === 'desktop' && resMode !== 'fixed';
+  rfb.showDotCursor = true;
+
+  if (quality === 'fast') {
+    rfb.qualityLevel = 3;
+    rfb.compressionLevel = 6;
+  } else if (quality === 'sharp') {
+    rfb.qualityLevel = 9;
+    rfb.compressionLevel = 0;
+  } else {
+    rfb.qualityLevel = 6;
+    rfb.compressionLevel = 2;
+  }
+}
+
 export default function VncScreen({
   vmName,
   target = 'desktop',
   desktopReady = true,
   bootSeconds = 0,
+  displayCfg = null,
   reconnectNonce = 0,
   compact = false,
   onReadyRef,
@@ -34,11 +57,9 @@ export default function VncScreen({
       rfb = new RFB(hostRef.current, wsUrl, {
         credentials: { password: '' },
       });
-      rfb.scaleViewport = true;
-      rfb.resizeSession = target === 'desktop';
-      rfb.showDotCursor = true;
       rfb.background = '#252018';
       rfb.focusOnClick = true;
+      applyDisplayToRFB(rfb, target, displayCfg);
 
       rfb.addEventListener('connect', () => {
         if (disposed) return;
@@ -69,9 +90,21 @@ export default function VncScreen({
     };
   }, [vmName, target, waitingDesktop, reconnectNonce]);
 
+  // 画质、缩放、自适应分辨率变化时无需重连，直接热更新 RFB 属性
+  useEffect(() => {
+    if (rfbRef.current) {
+      applyDisplayToRFB(rfbRef.current, target, displayCfg);
+    }
+  }, [
+    target,
+    displayCfg?.scale_mode,
+    displayCfg?.resolution_mode,
+    displayCfg?.quality,
+  ]);
+
   return (
     <div className="vnc-frame" style={compact ? { borderRadius: 8 } : undefined}>
-      <div ref={hostRef} className="vnc-canvas-host" />
+      <div ref={hostRef} className="vnc-canvas-host" style={{ overflow: displayCfg?.scale_mode === 'native' ? 'auto' : 'hidden' }} />
 
       {waitingDesktop && (
         <div className="boot-splash">

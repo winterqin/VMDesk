@@ -15,13 +15,35 @@ import {
   CheckCircle2,
   AlertTriangle,
   ExternalLink,
+  Monitor,
+  Zap,
+  Cpu,
 } from 'lucide-react';
 import { api } from '../api.js';
 
+const RES_PRESETS = [
+  { label: '1024×640 极速', w: 1024, h: 640 },
+  { label: '1280×720 720P', w: 1280, h: 720 },
+  { label: '1280×800', w: 1280, h: 800 },
+  { label: '1366×768 笔记本', w: 1366, h: 768 },
+  { label: '1440×900', w: 1440, h: 900 },
+  { label: '1920×1080 1080P', w: 1920, h: 1080 },
+];
+
+const TZ_PRESETS = [
+  'Asia/Jakarta',
+  'America/New_York',
+  'America/Los_Angeles',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Europe/London',
+  'UTC',
+];
+
 export default function WorkspaceDrawer({
-  mode, // 'proxy' | 'share' | 'settings'
+  mode, // 'proxy' | 'display' | 'share' | 'settings'
   vm,
-  proxyNodes,
+  proxyProfiles,
   onClose,
   onRefresh,
   onGoProxyPool,
@@ -29,17 +51,30 @@ export default function WorkspaceDrawer({
   onCloned,
   notify,
 }) {
-  const [proxyMode, setProxyMode] = useState('system');
-  const [relayNode, setRelayNode] = useState('');
-  const [exitNode, setExitNode] = useState('');
+  // 代理选择状态（直接选外面配好的代理线路）
+  const [selectedProfile, setSelectedProfile] = useState(''); // '' = 系统直连
   const [killSwitch, setKillSwitch] = useState(true);
   const [testingIP, setTestingIP] = useState(false);
   const [ipInfo, setIpInfo] = useState(null);
   const [ipRawError, setIpRawError] = useState('');
 
+  // 显示与分辨率设置
+  const [resMode, setResMode] = useState('auto');
+  const [resW, setResW] = useState(1280);
+  const [resH, setResH] = useState(720);
+  const [quality, setQuality] = useState('balanced');
+  const [scaleMode, setScaleMode] = useState('fit');
+  const [optimizing, setOptimizing] = useState(false);
+
+  // 硬件资源与时区
+  const [cpus, setCpus] = useState(4);
+  const [memoryMB, setMemoryMB] = useState(4096);
+  const [timezone, setTimezone] = useState('UTC');
+
+  // 运维状态
   const [showPwd, setShowPwd] = useState(false);
   const [cloneName, setCloneName] = useState('');
-  const [cloneTZ, setCloneTZ] = useState('America/Los_Angeles');
+  const [cloneTZ, setCloneTZ] = useState('America/New_York');
   const [cloneRegion, setCloneRegion] = useState('US');
   const [templateName, setTemplateName] = useState('ubuntu-24.04-custom');
   const [busy, setBusy] = useState(false);
@@ -47,35 +82,74 @@ export default function WorkspaceDrawer({
   useEffect(() => {
     if (!vm) return;
     const p = vm.config.proxy || {};
-    setProxyMode(p.mode || 'system');
-    setRelayNode(p.relay_node || '');
-    setExitNode(p.exit_node || '');
+    if (p.mode === 'system') {
+      setSelectedProfile('');
+    } else if (p.profile_name) {
+      setSelectedProfile(p.profile_name);
+    } else {
+      // 兼容旧配置：按 relay/exit 自动反查已配置代理线路
+      const matched = Object.values(proxyProfiles || {}).find(
+        (prof) => prof.mode === p.mode && prof.exit_node === p.exit_node && (prof.relay_node || '') === (p.relay_node || '')
+      );
+      setSelectedProfile(matched?.name || '');
+    }
     setKillSwitch(p.kill_switch !== false);
+
+    const d = vm.config.display || {};
+    setResMode(d.resolution_mode || 'auto');
+    setResW(d.width || 1280);
+    setResH(d.height || 720);
+    setQuality(d.quality || 'balanced');
+    setScaleMode(d.scale_mode || 'fit');
+
+    setCpus(vm.config.cpus || 4);
+    setMemoryMB(vm.config.memory_mb || 4096);
+    setTimezone(vm.config.timezone || 'UTC');
+
     setCloneName(`${vm.name}-copy`);
     setIpInfo(null);
     setIpRawError('');
-  }, [vm?.name]);
+  }, [vm?.name, vm?.config?.proxy?.profile_name, vm?.config?.proxy?.mode]);
 
   if (!vm || !mode) return null;
 
-  const allNodes = Object.values(proxyNodes || {}).sort((a, b) => a.name.localeCompare(b.name));
-  const relayOptions = allNodes.filter((n) => !n.role || n.role === 'relay' || n.role === 'any');
-  const exitOptions = allNodes.filter((n) => !n.role || n.role === 'exit' || n.role === 'any');
+  const profileList = Object.values(proxyProfiles || {}).sort((a, b) => a.name.localeCompare(b.name));
 
-  async function applyProxy() {
+  async function applyProxyProfile(profName) {
+    setSelectedProfile(profName);
     try {
-      const res = await api.setVMProxy(vm.name, {
-        mode: proxyMode,
-        relay_node: proxyMode === 'relay' ? relayNode : '',
-        exit_node: proxyMode === 'system' ? '' : exitNode,
-        kill_switch: killSwitch,
-        block_ipv6: vm.config.proxy?.block_ipv6 !== false,
-        remote_dns: true,
-      });
+      let payload;
+      if (!profName) {
+        payload = {
+          profile_name: '',
+          mode: 'system',
+          relay_node: '',
+          exit_node: '',
+          kill_switch: killSwitch,
+          block_ipv6: vm.config.proxy?.block_ipv6 !== false,
+          remote_dns: true,
+        };
+      } else {
+        const prof = proxyProfiles[profName];
+        payload = {
+          profile_name: profName,
+          mode: prof.mode,
+          relay_node: prof.relay_node || '',
+          exit_node: prof.exit_node,
+          kill_switch: killSwitch,
+          block_ipv6: vm.config.proxy?.block_ipv6 !== false,
+          remote_dns: true,
+        };
+      }
+      const res = await api.setVMProxy(vm.name, payload);
       await onRefresh();
-      notify(`代理已生效（断开旧连接 ${res.closed_old_connections || 0} 条，零串流）`);
+      notify(
+        profName
+          ? `已切换至代理线路「${profName}」（断开旧连接 ${res.closed_old_connections || 0} 条）`
+          : '已切换为系统直连'
+      );
     } catch (err) {
-      notify(`切换失败: ${err.message}`);
+      notify(`切换代理失败: ${err.message}`);
     }
   }
 
@@ -86,7 +160,7 @@ export default function WorkspaceDrawer({
     try {
       const res = await api.testVMProxy(vm.name);
       if (!res.ok || !res.result) {
-        setIpRawError(res.stderr || res.error || '无法连接出口检测接口（若开启了 KillSwitch 且代理不可达，属正常防泄漏拦截）');
+        setIpRawError(res.stderr || res.error || '无法连接出口检测接口（KillSwitch 生效或代理不可达）');
       } else {
         try {
           const parsed = JSON.parse(res.result);
@@ -105,6 +179,56 @@ export default function WorkspaceDrawer({
       setIpRawError(err.message);
     } finally {
       setTestingIP(false);
+    }
+  }
+
+  async function saveDisplay(overrides = {}) {
+    const nextDisplay = {
+      resolution_mode: overrides.resolution_mode ?? resMode,
+      width: Number(overrides.width ?? resW),
+      height: Number(overrides.height ?? resH),
+      quality: overrides.quality ?? quality,
+      scale_mode: overrides.scale_mode ?? scaleMode,
+      performance_mode: vm.config.display?.performance_mode || false,
+    };
+    try {
+      const res = await api.updateVMConfig(vm.name, { display: nextDisplay });
+      await onRefresh();
+      const liveText = res.applied_live?.length ? `（已实时生效：${res.applied_live.join(', ')}）` : '（配置已保存）';
+      notify(`显示设置已更新 ${liveText}`);
+    } catch (err) {
+      notify(`保存显示设置失败: ${err.message}`);
+    }
+  }
+
+  async function handleOptimizeDesktop() {
+    setOptimizing(true);
+    try {
+      await api.optimizeDesktop(vm.name);
+      await onRefresh();
+      notify('已关闭 XFCE 窗口阴影特效并写入 Firefox 流畅加速配置（重启 Firefox 后效果更佳）');
+    } catch (err) {
+      notify(`优化失败: ${err.message}`);
+    } finally {
+      setOptimizing(false);
+    }
+  }
+
+  async function saveHardwareAndTZ(customTZ) {
+    const targetTZ = customTZ || timezone;
+    try {
+      const res = await api.updateVMConfig(vm.name, {
+        cpus: Number(cpus),
+        memory_mb: Number(memoryMB),
+        timezone: targetTZ,
+      });
+      await onRefresh();
+      const note = res.applied_live?.includes('timezone')
+        ? '时区已实时生效；CPU/内存修改将于下次开机生效'
+        : '硬件与时区配置已保存';
+      notify(note);
+    } catch (err) {
+      notify(`保存失败: ${err.message}`);
     }
   }
 
@@ -170,9 +294,10 @@ export default function WorkspaceDrawer({
   }
 
   const titleMap = {
-    proxy: '网络与双层代理',
+    proxy: '选择代理线路',
+    display: '显示分辨率与流畅度',
     share: '实时目录共享',
-    settings: '实例信息与运维',
+    settings: '算力、时区与实例管理',
   };
 
   const tzMismatch =
@@ -188,96 +313,102 @@ export default function WorkspaceDrawer({
       </div>
 
       <div className="drawer-body">
-        {/* 1) 代理选择（仅引用全局代理池） */}
+        {/* 1) 选择全局已配置的代理线路 */}
         {mode === 'proxy' && (
           <>
-            <div className="chain-visual" style={{ fontSize: 11.5, padding: 10 }}>
-              <span className="chain-node">{vm.name}</span>
-              <ArrowRight size={12} color="var(--text-muted)" />
-              {proxyMode === 'relay' && (
-                <>
-                  <span className="chain-node relay">{relayNode || '未选中转'}</span>
-                  <ArrowRight size={12} color="var(--text-muted)" />
-                </>
-              )}
-              <span className="chain-node exit">
-                {proxyMode === 'system' ? '宿主机直连' : exitNode || '未选出口'}
-              </span>
-            </div>
-
             <div className="card-subtle">
-              <div className="seg-group">
-                {[
-                  { k: 'system', label: '系统直连' },
-                  { k: 'direct', label: '直连出口' },
-                  { k: 'relay', label: '中转 → 出口' },
-                ].map((m) => (
-                  <button
-                    key={m.k}
-                    className={`seg-btn ${proxyMode === m.k ? 'active' : ''}`}
-                    onClick={() => setProxyMode(m.k)}
-                  >
-                    {m.label}
-                  </button>
-                ))}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontWeight: 700, fontSize: 12.5 }}>选择已配置的代理线路</span>
+                <button className="btn btn-ghost btn-sm" onClick={onGoProxyPool}>
+                  <ExternalLink size={12} /> 管理代理池
+                </button>
               </div>
 
-              {proxyMode === 'relay' && (
-                <div className="field">
-                  <label>第一层：中转节点</label>
-                  <select className="select" value={relayNode} onChange={(e) => setRelayNode(e.target.value)}>
-                    <option value="">-- 从全局代理池选择中转 --</option>
-                    {relayOptions.map((n) => (
-                      <option key={n.name} value={n.name}>
-                        {n.name} ({n.region || n.type} · {n.server}:{n.port})
-                      </option>
-                    ))}
-                  </select>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                {/* 系统直连 */}
+                <div
+                  className="list-row"
+                  style={{
+                    cursor: 'pointer',
+                    borderColor: selectedProfile === '' ? 'var(--accent)' : undefined,
+                    background: selectedProfile === '' ? '#fffaf0' : undefined,
+                  }}
+                  onClick={() => applyProxyProfile('')}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 12.5 }}>系统直连（不走代理）</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>直接使用本机网络</div>
+                  </div>
+                  {selectedProfile === '' && <span className="pill amber">当前使用</span>}
                 </div>
-              )}
 
-              {(proxyMode === 'direct' || proxyMode === 'relay') && (
-                <div className="field">
-                  <label>{proxyMode === 'relay' ? '第二层：出口节点' : '出口节点'}</label>
-                  <select className="select" value={exitNode} onChange={(e) => setExitNode(e.target.value)}>
-                    <option value="">-- 从全局代理池选择出口 --</option>
-                    {exitOptions.map((n) => (
-                      <option key={n.name} value={n.name}>
-                        {n.name} ({n.region || n.type} · {n.server}:{n.port})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+                {/* 全局配好的成品代理线路 */}
+                {profileList.map((prof) => {
+                  const active = selectedProfile === prof.name;
+                  const lt = prof.last_test;
+                  return (
+                    <div
+                      key={prof.name}
+                      className="list-row"
+                      style={{
+                        cursor: 'pointer',
+                        flexDirection: 'column',
+                        alignItems: 'stretch',
+                        gap: 5,
+                        borderColor: active ? 'var(--accent)' : undefined,
+                        background: active ? '#fffaf0' : undefined,
+                      }}
+                      onClick={() => applyProxyProfile(prof.name)}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontWeight: 700, fontSize: 13 }}>{prof.name}</span>
+                          {prof.region && <span className="pill amber">{prof.region}</span>}
+                        </div>
+                        {active ? (
+                          <span className="pill green">当前使用</span>
+                        ) : (
+                          lt?.ok && <span className="pill">{lt.latency_ms} ms</span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                        {prof.mode === 'relay' ? (
+                          <>
+                            <span>{prof.relay_node}</span>
+                            <ArrowRight size={10} />
+                            <span>{prof.exit_node}</span>
+                          </>
+                        ) : (
+                          <span>直连出口: {prof.exit_node}</span>
+                        )}
+                        {lt?.ok && lt.ip && <span className="mono" style={{ marginLeft: 'auto' }}>{lt.ip}</span>}
+                      </div>
+                    </div>
+                  );
+                })}
 
-              {allNodes.length === 0 && proxyMode !== 'system' && (
-                <div style={{ fontSize: 11.5, color: 'var(--amber)' }}>
-                  全局代理池还是空的，请先到左侧「代理池」添加你的中转/出口节点。
-                </div>
-              )}
+                {profileList.length === 0 && (
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: 6 }}>
+                    代理池里还没有组合好的代理线路，请先点右上角「管理代理池」组合一条。
+                  </div>
+                )}
+              </div>
 
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', marginTop: 4 }}>
                 <input
                   type="checkbox"
                   checked={killSwitch}
-                  onChange={(e) => setKillSwitch(e.target.checked)}
+                  onChange={(e) => {
+                    setKillSwitch(e.target.checked);
+                  }}
                 />
-                启用 Kill Switch（代理断线立即阻断，绝不漏真实 IP）
+                启用 Kill Switch（代理断线立即阻断，绝不漏宿主机真实 IP）
               </label>
-
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button className="btn btn-primary" style={{ flex: 1 }} onClick={applyProxy}>
-                  应用 / 实时热切
-                </button>
-                <button className="btn" onClick={onGoProxyPool} title="前往全局代理池管理节点">
-                  <ExternalLink size={13} /> 代理池
-                </button>
-              </div>
             </div>
 
             <div className="card-subtle">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontWeight: 700, fontSize: 12.5 }}>出口 IP 与防泄漏体检</span>
+                <span style={{ fontWeight: 700, fontSize: 12.5 }}>从 VM 内部复测出口 IP</span>
                 <button
                   className="btn btn-sm"
                   disabled={vm.state !== 'running' || testingIP}
@@ -290,26 +421,28 @@ export default function WorkspaceDrawer({
               {ipInfo && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
                   <div className="list-row" style={{ padding: '7px 10px' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>当前出口 IP</span>
+                    <span style={{ color: 'var(--text-muted)' }}>对外出口 IP</span>
                     <span className="mono" style={{ fontWeight: 700, color: 'var(--green)' }}>{ipInfo.ip}</span>
                   </div>
                   <div className="list-row" style={{ padding: '7px 10px' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>国家 / 城市</span>
-                    <span>{ipInfo.country} · {ipInfo.city}</span>
+                    <span style={{ color: 'var(--text-muted)' }}>地区 / ISP</span>
+                    <span style={{ textAlign: 'right', maxWidth: 190 }}>{ipInfo.country} · {ipInfo.city} · {ipInfo.org}</span>
                   </div>
                   <div className="list-row" style={{ padding: '7px 10px' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>运营商 / ISP</span>
-                    <span style={{ textAlign: 'right', maxWidth: 180 }}>{ipInfo.org}</span>
-                  </div>
-                  <div className="list-row" style={{ padding: '7px 10px' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>时区一致性</span>
+                    <span style={{ color: 'var(--text-muted)' }}>时区匹配</span>
                     {tzMismatch ? (
-                      <span className="pill amber" title={`IP 时区 ${ipInfo.tz}，VM 时区 ${vm.config.timezone}`}>
-                        <AlertTriangle size={11} /> 出口 {ipInfo.tz}
-                      </span>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        onClick={() => {
+                          setTimezone(ipInfo.tz);
+                          saveHardwareAndTZ(ipInfo.tz);
+                        }}
+                      >
+                        <AlertTriangle size={11} /> 一键对齐 {ipInfo.tz}
+                      </button>
                     ) : (
                       <span className="pill green">
-                        <CheckCircle2 size={11} /> 一致
+                        <CheckCircle2 size={11} /> 已对齐 ({vm.config.timezone})
                       </span>
                     )}
                   </div>
@@ -317,80 +450,261 @@ export default function WorkspaceDrawer({
               )}
 
               {ipRawError && (
-                <div className="term-output mono" style={{ flex: 'none', maxHeight: 130 }}>
+                <div className="term-output mono" style={{ flex: 'none', maxHeight: 120 }}>
                   {ipRawError}
-                </div>
-              )}
-
-              {!ipInfo && !ipRawError && (
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                  点击「立即检测」将从虚拟机内部真实发起请求，验证当前展示给外部网站的出口 IP、ISP 与时区一致性。
                 </div>
               )}
             </div>
           </>
         )}
 
-        {/* 2) 实时共享目录 */}
-        {mode === 'share' && (
+        {/* 2) 显示分辨率、画质与流畅度设置（全部实时生效） */}
+        {mode === 'display' && (
           <>
             <div className="card-subtle">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontWeight: 700, fontSize: 12.5 }}>已挂载本机目录</span>
-                <button className="btn btn-primary btn-sm" onClick={handleAddMount}>
-                  <Plus size={12} /> 挂载文件夹
+              <div style={{ fontWeight: 700, fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Monitor size={14} color="var(--accent)" /> 屏幕分辨率（运行中实时切换）
+              </div>
+
+              <div className="seg-group" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                <button
+                  className={`seg-btn ${resMode === 'auto' ? 'active' : ''}`}
+                  onClick={() => {
+                    setResMode('auto');
+                    saveDisplay({ resolution_mode: 'auto' });
+                  }}
+                >
+                  自适应窗口
+                </button>
+                <button
+                  className={`seg-btn ${resMode === 'fixed' ? 'active' : ''}`}
+                  onClick={() => {
+                    setResMode('fixed');
+                    saveDisplay({ resolution_mode: 'fixed', width: resW, height: resH });
+                  }}
+                >
+                  固定像素尺寸
                 </button>
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                采用实时文件系统映射（非定时拷贝）：你在 Windows 或虚拟机里任意一边新建/编辑文件，另一边立即同步可见。
-              </div>
 
-              {(vm.config.mounts || []).map((m) => (
-                <div key={m.id} className="list-row" style={{ alignItems: 'flex-start' }}>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="mono" style={{ fontWeight: 700, fontSize: 12 }}>{m.guest_path}</div>
-                    <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all', marginTop: 2 }}>
-                      {m.host_path}
+              {resMode === 'fixed' && (
+                <>
+                  <div className="preset-row">
+                    {RES_PRESETS.map((p) => (
+                      <button
+                        key={p.label}
+                        className={`radio-chip ${resW === p.w && resH === p.h ? 'active' : ''}`}
+                        onClick={() => {
+                          setResW(p.w);
+                          setResH(p.h);
+                          saveDisplay({ resolution_mode: 'fixed', width: p.w, height: p.h });
+                        }}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="row-2">
+                    <div className="field">
+                      <label>宽度 (px)</label>
+                      <input
+                        className="input mono"
+                        type="number"
+                        min={640}
+                        max={3840}
+                        step={2}
+                        value={resW}
+                        onChange={(e) => setResW(Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>高度 (px)</label>
+                      <input
+                        className="input mono"
+                        type="number"
+                        min={480}
+                        max={2160}
+                        step={2}
+                        value={resH}
+                        onChange={(e) => setResH(Number(e.target.value))}
+                      />
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={() => saveDisplay({ resolution_mode: 'fixed', width: resW, height: resH })}
+                  >
+                    立即应用 {resW} × {resH}
+                  </button>
+                </>
+              )}
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                小提示：降低分辨率（如 1280×720）可减少一半以上软渲染像素，明显缓解画面卡顿；固定常见 PC 尺寸也更贴近真机屏幕指纹。
+              </div>
+            </div>
+
+            <div className="card-subtle">
+              <div style={{ fontWeight: 700, fontSize: 12.5 }}>VNC 画质与缩放（免重连即时生效）</div>
+              <div className="field">
+                <label>画质档位</label>
+                <div className="seg-group">
+                  {[
+                    { k: 'fast', label: '流畅优先' },
+                    { k: 'balanced', label: '均衡' },
+                    { k: 'sharp', label: '高清锐利' },
+                  ].map((q) => (
                     <button
-                      className="btn btn-sm"
-                      title="在 Windows 资源管理器打开"
-                      onClick={() => window.vmdeskDesktop?.openPath?.(m.host_path)}
-                    >
-                      <FolderOpen size={12} />
-                    </button>
-                    <button
-                      className="btn btn-danger btn-sm"
-                      onClick={async () => {
-                        await api.removeMount(vm.name, m.id);
-                        await onRefresh();
+                      key={q.k}
+                      className={`seg-btn ${quality === q.k ? 'active' : ''}`}
+                      onClick={() => {
+                        setQuality(q.k);
+                        saveDisplay({ quality: q.k });
                       }}
                     >
-                      <Trash2 size={12} />
+                      {q.label}
                     </button>
-                  </div>
+                  ))}
                 </div>
-              ))}
+              </div>
 
+              <div className="field">
+                <label>画面缩放</label>
+                <div className="seg-group" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                  <button
+                    className={`seg-btn ${scaleMode === 'fit' ? 'active' : ''}`}
+                    onClick={() => {
+                      setScaleMode('fit');
+                      saveDisplay({ scale_mode: 'fit' });
+                    }}
+                  >
+                    自适应铺满
+                  </button>
+                  <button
+                    className={`seg-btn ${scaleMode === 'native' ? 'active' : ''}`}
+                    onClick={() => {
+                      setScaleMode('native');
+                      saveDisplay({ scale_mode: 'native' });
+                    }}
+                  >
+                    1:1 原始像素
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="card-subtle">
+              <div style={{ fontWeight: 700, fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Zap size={14} color="var(--amber)" /> 桌面与浏览器流畅度优化
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                一键关闭 XFCE 窗口透明阴影合成特效，并给 Firefox 写入面向 VNC 的无平滑滚动/动画配置，减少全屏重绘卡顿。
+              </div>
               <button
-                className="btn btn-sm"
-                disabled={vm.state !== 'running'}
-                onClick={async () => {
-                  await api.syncMounts(vm.name);
-                  notify('已向虚拟机推送最新挂载配置');
-                }}
+                className="btn btn-primary btn-sm"
+                disabled={vm.state !== 'running' || optimizing}
+                onClick={handleOptimizeDesktop}
               >
-                <RefreshCw size={12} /> 立即同步挂载
+                <Zap size={13} /> {optimizing ? '正在优化...' : vm.config.display?.performance_mode ? '重新应用桌面加速' : '一键开启桌面流畅加速'}
               </button>
             </div>
           </>
         )}
 
-        {/* 3) 实例信息、账号、硬件伪装、克隆、固化母镜像 */}
+        {/* 3) 实时共享目录 */}
+        {mode === 'share' && (
+          <div className="card-subtle">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontWeight: 700, fontSize: 12.5 }}>已挂载本机目录</span>
+              <button className="btn btn-primary btn-sm" onClick={handleAddMount}>
+                <Plus size={12} /> 挂载文件夹
+              </button>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              采用零缓存实时文件系统映射：Windows 与虚拟机两边改文件即时同步可见。
+            </div>
+
+            {(vm.config.mounts || []).map((m) => (
+              <div key={m.id} className="list-row" style={{ alignItems: 'flex-start' }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="mono" style={{ fontWeight: 700, fontSize: 12 }}>{m.guest_path}</div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all', marginTop: 2 }}>
+                    {m.host_path}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    className="btn btn-sm"
+                    title="在资源管理器打开"
+                    onClick={() => window.vmdeskDesktop?.openPath?.(m.host_path)}
+                  >
+                    <FolderOpen size={12} />
+                  </button>
+                  <button
+                    className="btn btn-danger btn-sm"
+                    onClick={async () => {
+                      await api.removeMount(vm.name, m.id);
+                      await onRefresh();
+                    }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            <button
+              className="btn btn-sm"
+              disabled={vm.state !== 'running'}
+              onClick={async () => {
+                await api.syncMounts(vm.name);
+                notify('已向虚拟机同步最新挂载配置');
+              }}
+            >
+              <RefreshCw size={12} /> 立即同步挂载
+            </button>
+          </div>
+        )}
+
+        {/* 4) 算力、时区、凭证、硬件伪装、克隆、固化 */}
         {mode === 'settings' && (
           <>
+            <div className="card-subtle">
+              <div style={{ fontWeight: 700, fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Cpu size={13} color="var(--accent)" /> 算力分配与系统时区
+              </div>
+              <div className="row-2">
+                <div className="field">
+                  <label>CPU 核数（重启生效）</label>
+                  <select className="select" value={cpus} onChange={(e) => setCpus(Number(e.target.value))}>
+                    {[2, 4, 6, 8, 10, 12].map((c) => (
+                      <option key={c} value={c}>{c} 核</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label>内存大小（重启生效）</label>
+                  <select className="select" value={memoryMB} onChange={(e) => setMemoryMB(Number(e.target.value))}>
+                    {[2048, 4096, 6144, 8192, 12288].map((m) => (
+                      <option key={m} value={m}>{m / 1024} GB</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="field">
+                <label>系统时区（运行中可实时生效）</label>
+                <select className="select" value={timezone} onChange={(e) => setTimezone(e.target.value)}>
+                  {TZ_PRESETS.map((tz) => (
+                    <option key={tz} value={tz}>{tz}</option>
+                  ))}
+                  {!TZ_PRESETS.includes(timezone) && <option value={timezone}>{timezone}</option>}
+                </select>
+              </div>
+              <button className="btn btn-primary btn-sm" onClick={() => saveHardwareAndTZ()}>
+                保存算力与时区
+              </button>
+            </div>
+
             <div className="card-subtle">
               <div style={{ fontWeight: 700, fontSize: 12.5 }}>系统登录凭证</div>
               <div className="list-row" style={{ padding: '7px 10px' }}>
@@ -407,15 +721,15 @@ export default function WorkspaceDrawer({
                 </div>
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                Root 账户默认锁定（安全策略）；在终端输入 <span className="mono">sudo -i</span> 可免密切换为 root。
+                终端输入 <span className="mono">sudo -i</span> 可免密切换为 root。
               </div>
             </div>
 
             <div className="card-subtle">
               <div style={{ fontWeight: 700, fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Shield size={13} color="var(--green)" /> 硬件伪装指纹（固定不变）
+                <Shield size={13} color="var(--green)" /> 硬件伪装指纹
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 3 }}>
                 <div>主机名：<span className="mono">{vm.config.hostname}</span></div>
                 <div>主板：{vm.config.hardware?.manufacturer} {vm.config.hardware?.product}</div>
                 <div>网卡：<span className="mono">{vm.config.hardware?.nic_model} · {vm.config.hardware?.mac}</span></div>
@@ -427,29 +741,21 @@ export default function WorkspaceDrawer({
               <div style={{ fontWeight: 700, fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Copy size={13} color="var(--accent)" /> 克隆为新隔离工作区
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                保留当前装好的全部软件，但自动生成全新的独立 MAC、主板序列号和独立共享目录（防止多号关联）。
-              </div>
               <input className="input" value={cloneName} onChange={(e) => setCloneName(e.target.value)} placeholder="新工作区名称" />
               <div className="row-2">
                 <input className="input" value={cloneTZ} onChange={(e) => setCloneTZ(e.target.value)} placeholder="时区" />
-                <input className="input" value={cloneRegion} onChange={(e) => setCloneRegion(e.target.value)} placeholder="地区标签" />
+                <input className="input" value={cloneRegion} onChange={(e) => setCloneRegion(e.target.value)} placeholder="地区" />
               </div>
               <button className="btn btn-sm" disabled={vm.state === 'running' || busy} onClick={handleClone}>
-                {vm.state === 'running' ? '请先关机后克隆' : '立即克隆工作区'}
+                {vm.state === 'running' ? '请先关机后克隆' : '立即克隆（全新硬件指纹）'}
               </button>
             </div>
 
             <div className="card-subtle">
               <div style={{ fontWeight: 700, fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Layers size={13} color="var(--accent)" /> 固化为只读母镜像模板
+                <Layers size={13} color="var(--accent)" /> 固化为母镜像模板
               </div>
-              <input
-                className="input mono"
-                value={templateName}
-                onChange={(e) => setTemplateName(e.target.value)}
-                placeholder="新母镜像名"
-              />
+              <input className="input mono" value={templateName} onChange={(e) => setTemplateName(e.target.value)} />
               <button className="btn btn-primary btn-sm" disabled={vm.state === 'running' || busy} onClick={handleCommit}>
                 {vm.state === 'running' ? '请先关机后固化' : '固化到母镜像库'}
               </button>

@@ -24,8 +24,6 @@ export const api = {
   health: () => req('/api/health'),
   doctor: () => req('/api/doctor'),
   listImages: () => req('/api/images'),
-  pullImage: (alias = 'ubuntu-24.04', force = false) =>
-    req('/api/images/pull', { method: 'POST', body: JSON.stringify({ alias, force }) }),
   listVMs: () => req('/api/vms'),
   getVM: (name) => req(`/api/vms/${encodeURIComponent(name)}`),
   createVM: (payload) => req('/api/vms', { method: 'POST', body: JSON.stringify(payload) }),
@@ -37,6 +35,10 @@ export const api = {
     req(`/api/vms/${encodeURIComponent(name)}/clone`, { method: 'POST', body: JSON.stringify(payload) }),
   deleteVM: (name, force = false) =>
     req(`/api/vms/${encodeURIComponent(name)}?force=${force}`, { method: 'DELETE' }),
+  updateVMConfig: (name, payload) =>
+    req(`/api/vms/${encodeURIComponent(name)}/config`, { method: 'PUT', body: JSON.stringify(payload) }),
+  optimizeDesktop: (name) =>
+    req(`/api/vms/${encodeURIComponent(name)}/optimize-desktop`, { method: 'POST' }),
   execVM: (name, command, timeout = 180) =>
     req(`/api/vms/${encodeURIComponent(name)}/exec`, {
       method: 'POST',
@@ -69,13 +71,21 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ mode }),
     }),
+  // 底层节点库
   listProxyNodes: () => req('/api/proxy/nodes'),
   saveProxyNode: (node) =>
     req('/api/proxy/nodes', { method: 'POST', body: JSON.stringify(node) }),
   removeProxyNode: (name) =>
     req(`/api/proxy/nodes/${encodeURIComponent(name)}`, { method: 'DELETE' }),
-  pingProxyNode: (name) =>
-    req(`/api/proxy/nodes/${encodeURIComponent(name)}/ping`, { method: 'POST' }),
+  // 组合后的代理线路（1个出口 或 1个中转+1个出口）
+  listProxyProfiles: () => req('/api/proxy/profiles'),
+  saveProxyProfile: (prof) =>
+    req('/api/proxy/profiles', { method: 'POST', body: JSON.stringify(prof) }),
+  removeProxyProfile: (name) =>
+    req(`/api/proxy/profiles/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  testProxyProfile: (name) =>
+    req(`/api/proxy/profiles/${encodeURIComponent(name)}/test`, { method: 'POST' }),
+
   setVMProxy: (name, proxyCfg) =>
     req(`/api/vms/${encodeURIComponent(name)}/proxy`, {
       method: 'PUT',

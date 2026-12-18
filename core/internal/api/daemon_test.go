@@ -1,0 +1,208 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"vmdesk/internal/config"
+)
+
+func newTestDaemonServer(t *testing.T) (*httptest.Server, config.Paths) {
+	t.Helper()
+	p := config.NewPaths(t.TempDir())
+	if err := p.EnsureBaseDirs(); err != nil {
+		t.Fatalf("EnsureBaseDirs: %v", err)
+	}
+	d := NewDaemon(p, "127.0.0.1:0", nil)
+	ts := httptest.NewServer(d.Handler())
+	t.Cleanup(ts.Close)
+	return ts, p
+}
+
+func doJSON(t *testing.T, method, url string, payload any) (*http.Response, map[string]any) {
+	t.Helper()
+	var body *bytes.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		body = bytes.NewReader(b)
+	} else {
+		body = bytes.NewReader(nil)
+	}
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp, out
+}
+
+func TestDaemonHealth(t *testing.T) {
+	ts, _ := newTestDaemonServer(t)
+	resp, out := doJSON(t, http.MethodGet, ts.URL+"/api/health", nil)
+	if resp.StatusCode != 200 || out["ok"] != true || out["service"] != "vmdesk-daemon" {
+		t.Fatalf("unexpected health response (%d): %+v", resp.StatusCode, out)
+	}
+}
+
+func TestDaemonProxyNodesAndProfilesCRUD(t *testing.T) {
+	ts, _ := newTestDaemonServer(t)
+
+	// 1. Add relay and exit nodes
+	resp, out := doJSON(t, http.MethodPost, ts.URL+"/api/proxy/nodes", config.ProxyNode{
+		Name: "relay-gw", Role: "relay", Type: "socks5", Server: "127.0.0.1", Port: 1080,
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("add relay node failed (%d): %+v", resp.StatusCode, out)
+	}
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/nodes", config.ProxyNode{
+		Name: "exit-a", Role: "exit", Type: "socks5", Server: "127.0.0.1", Port: 1081,
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("add exit node failed (%d): %+v", resp.StatusCode, out)
+	}
+
+	// 2. Reject profile referencing nonexistent exit node
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/profiles", config.ProxyProfile{
+		Name: "bad-route", ExitNode: "missing-exit",
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for missing exit node, got %d", resp.StatusCode)
+	}
+
+	// 3. Reject path traversal profile name
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/profiles", config.ProxyProfile{
+		Name: "../escape", ExitNode: "exit-a",
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for path traversal profile name, got %d", resp.StatusCode)
+	}
+
+	// 4. Create dual-hop relay profile (auto-infers mode=relay when RelayNode is set)
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/profiles", config.ProxyProfile{
+		Name: "route-a", RelayNode: "relay-gw", ExitNode: "exit-a", Region: "A",
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("create profile failed (%d): %+v", resp.StatusCode, out)
+	}
+	profMap := out["profile"].(map[string]any)
+	if profMap["mode"] != "relay" {
+		t.Fatalf("expected inferred mode=relay, got %v", profMap["mode"])
+	}
+
+	// 5. List profiles
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/api/proxy/profiles", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("list profiles status=%d", resp.StatusCode)
+	}
+	profiles := out["profiles"].(map[string]any)
+	if _, ok := profiles["route-a"]; !ok {
+		t.Fatalf("route-a not found in listed profiles: %+v", profiles)
+	}
+
+	// 6. Delete profile
+	resp, out = doJSON(t, http.MethodDelete, ts.URL+"/api/proxy/profiles/route-a", nil)
+	if resp.StatusCode != 200 || out["removed"] != "route-a" {
+		t.Fatalf("delete profile failed (%d): %+v", resp.StatusCode, out)
+	}
+}
+
+func TestDaemonVMConfigAndProxyProfileBinding(t *testing.T) {
+	ts, p := newTestDaemonServer(t)
+
+	// Seed a stopped VM config and proxy profile
+	vm := &config.VMConfig{
+		Name:     "sandbox-a",
+		CPUs:     2,
+		MemoryMB: 2048,
+		Timezone: "UTC",
+		Proxy:    config.VMProxyConfig{Mode: "system", KillSwitch: true, BlockIPv6: true, RemoteDNS: true},
+	}
+	if err := config.SaveVMConfig(p, vm); err != nil {
+		t.Fatalf("SaveVMConfig: %v", err)
+	}
+	gcfg, _ := config.LoadGlobalConfig(p)
+	gcfg.ProxyNodes["exit-a"] = config.ProxyNode{Name: "exit-a", Type: "socks5", Server: "127.0.0.1", Port: 1081}
+	gcfg.ProxyProfiles["route-direct"] = config.ProxyProfile{Name: "route-direct", Mode: "direct", ExitNode: "exit-a"}
+	if err := config.SaveGlobalConfig(p, gcfg); err != nil {
+		t.Fatalf("SaveGlobalConfig: %v", err)
+	}
+
+	// 1. Update display & timezone cleanly
+	resp, out := doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
+		"cpus":      4,
+		"memory_mb": 4096,
+		"timezone":  "America/New_York",
+		"display": map[string]any{
+			"resolution_mode": "fixed",
+			"width":           1600,
+			"height":          900,
+			"quality":         "sharp",
+			"scale_mode":      "fit",
+		},
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("update vm config failed (%d): %+v", resp.StatusCode, out)
+	}
+
+	// 2. Reject unsafe timezone containing shell metacharacters
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
+		"timezone": "UTC; rm -rf /",
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for unsafe timezone, got %d", resp.StatusCode)
+	}
+
+	// 3. Reject out-of-range fixed display resolution
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
+		"display": map[string]any{
+			"resolution_mode": "fixed",
+			"width":           100,
+			"height":          100,
+		},
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for invalid fixed resolution, got %d", resp.StatusCode)
+	}
+
+	// 4. Bind proxy via profile_name
+	resp, out = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/proxy", config.VMProxyConfig{
+		ProfileName: "route-direct",
+		KillSwitch:  true,
+		BlockIPv6:   true,
+		RemoteDNS:   true,
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("bind proxy profile failed (%d): %+v", resp.StatusCode, out)
+	}
+	reloaded, err := config.LoadVMConfig(p, "sandbox-a")
+	if err != nil {
+		t.Fatalf("reload vm: %v", err)
+	}
+	if reloaded.Proxy.ProfileName != "route-direct" || reloaded.Proxy.Mode != "direct" || reloaded.Proxy.ExitNode != "exit-a" {
+		t.Fatalf("proxy profile binding not persisted: %+v", reloaded.Proxy)
+	}
+
+	// 5. Reject unknown profile_name
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/proxy", config.VMProxyConfig{
+		ProfileName: "does-not-exist",
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for unknown profile, got %d", resp.StatusCode)
+	}
+}
