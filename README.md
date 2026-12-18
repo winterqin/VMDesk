@@ -6,7 +6,6 @@ Windows 轻量隔离虚拟机工作区（QEMU 11.1 + WHPX/TCG 自动适配 + 淡
 
 - 完整架构方案：[docs/DESIGN.md](docs/DESIGN.md)
 - 后续待办清单：[TODO.md](TODO.md)
-- AI Agent 协作约定：[AGENTS.md](AGENTS.md)
 - 一键启动客户端：[启动VMDesk.cmd](启动VMDesk.cmd)
 - 桌面实机截图：[docs/ui-preview-v2.png](docs/ui-preview-v2.png)
 
