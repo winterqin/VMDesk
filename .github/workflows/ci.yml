@@ -6,11 +6,15 @@ on:
 
 jobs:
   verify:
-    name: Build & Test (Windows x64)
+    name: Build, Guard & Test (Windows x64)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Docs, Links & Repo Redline Guard
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/check-docs-guard.ps1
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -18,11 +22,24 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
 
-      - name: Go vet & unit tests
+      - name: Go vet, race tests & build
         working-directory: core
+        shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           go vet ./...
-          go test -v ./...
+          # Enable race detector when MinGW/gcc is available on Windows runner
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue) -and (Test-Path "C:\msys64\mingw64\bin\gcc.exe")) {
+            $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          }
+          if (Get-Command gcc -ErrorAction SilentlyContinue) {
+            $env:CGO_ENABLED = "1"
+            Write-Host "Running Go tests with -race (gcc detected)..."
+            go test -race -count=1 -v ./...
+          } else {
+            Write-Host "gcc not found; running Go tests without -race..."
+            go test -count=1 -v ./...
+          }
           go build -o ..\bin\vmdesk.exe .\cmd\vmdesk
 
       - name: Setup Node.js & pnpm
@@ -33,8 +50,12 @@ jobs:
         with:
           version: 11
 
-      - name: Build Desktop Frontend
+      - name: Electron syntax check & Desktop web build
         working-directory: desktop
+        shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          node --check electron/main.cjs
+          node --check electron/preload.cjs
           pnpm install --no-frozen-lockfile
           pnpm run build:web

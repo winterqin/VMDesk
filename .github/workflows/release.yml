@@ -5,12 +5,39 @@ on:
     branches:
       - master
       - main
+    paths-ignore:
+      - "README.md"
+      - "README_EN.md"
+      - "CHANGELOG.md"
+      - "TODO.md"
+      - "AGENTS.md"
+      - "LICENSE"
+      - "docs/**"
+      - "site/**"
+      - "skills/**"
+      - ".agents/**"
+      - ".githooks/**"
+      - "scripts/wt.ps1"
+      - "scripts/install-hooks.ps1"
+      - "scripts/check-docs-guard.ps1"
+      - "scripts/verify-e2e.ps1"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+      - ".github/workflows/pages.yml"
+      - ".github/workflows/ci.yml"
+    tags:
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "自定义发布版本号（留空自动按 package.json 版本 + 构建号生成）"
+        description: "自定义发布版本号（如 v0.2.0；留空则使用 v<package.json version>）"
         required: false
         default: ""
+      prerelease:
+        description: "是否标记为 Prerelease 预览版"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -33,21 +60,42 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Compute version & release tag
+      - name: Compute version, release tag & channel
         id: meta
         shell: pwsh
         run: |
           $pkg = Get-Content desktop\package.json -Raw | ConvertFrom-Json
           $baseVer = $pkg.version
-          $customTag = "${{ github.event.inputs.release_tag }}".Trim()
-          if ($customTag -ne "") {
-            $tag = $customTag
+          $eventName = "${{ github.event_name }}"
+          $refType = "${{ github.ref_type }}"
+          $refName = "${{ github.ref_name }}"
+
+          $isPrerelease = "false"
+          $isRollingNightly = "false"
+
+          if ($eventName -eq "workflow_dispatch") {
+            $customTag = "${{ github.event.inputs.release_tag }}".Trim()
+            $tag = if ($customTag -ne "") { $customTag } else { "v$baseVer" }
+            $isPrerelease = if ("${{ github.event.inputs.prerelease }}" -eq "true") { "true" } else { "false" }
+            $relName = "VMDesk $tag"
+          } elseif ($refType -eq "tag") {
+            $tag = $refName
+            $isPrerelease = if ($tag -match '-(alpha|beta|rc)') { "true" } else { "false" }
+            $relName = "VMDesk $tag"
           } else {
-            $tag = "v$baseVer-build.${{ github.run_number }}"
+            # Rolling nightly prerelease on master pushes (never spams versioned releases)
+            $tag = "nightly"
+            $isPrerelease = "true"
+            $isRollingNightly = "true"
+            $relName = "VMDesk Nightly (v$baseVer-build.${{ github.run_number }})"
           }
+
           "version=$baseVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Output "Release Tag: $tag (App Version: $baseVer)"
+          "release_name=$relName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "rolling_nightly=$isRollingNightly" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "Release Channel -> Tag: $tag | Name: $relName | Prerelease: $isPrerelease"
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -60,7 +108,7 @@ jobs:
         shell: pwsh
         run: |
           go vet ./...
-          go test -v ./...
+          go test -count=1 -v ./...
           New-Item -ItemType Directory -Force -Path ..\bin | Out-Null
           go build -trimpath -ldflags="-s -w" -o ..\bin\vmdesk.exe .\cmd\vmdesk
 
@@ -124,13 +172,22 @@ jobs:
           $sums -join "`n" | Set-Content -Path release-assets\SHA256SUMS.txt -Encoding UTF8
           Get-ChildItem release-assets | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize
 
+      - name: Move rolling nightly tag to HEAD
+        if: steps.meta.outputs.rolling_nightly == 'true'
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f nightly HEAD
+          git push -f origin refs/tags/nightly
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: VMDesk ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.release_name }}
           draft: false
-          prerelease: false
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
           body: |
             ## VMDesk Windows 发行版
@@ -143,5 +200,7 @@ jobs:
             - **`VMDesk-Green-*-win-x64.zip`**：绿色免安装压缩包（解压即用）
             - **`vmdesk-cli-*-windows-amd64.exe`**：独立 Go CLI 命令行引擎（供脚本与 AI Agent 自动化调用）
             - **`SHA256SUMS.txt`**：全部产物 SHA256 校验值
+
+            > 正式版本号通过 `git tag vX.Y.Z` 触发发布；`master` 主干合入自动刷新 `nightly` 预览通道。
           files: |
             release-assets/*

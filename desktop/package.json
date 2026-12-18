@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "author": "winterqin",
-  "description": "VMDesk — 淡黄色护眼风格轻量隔离虚拟机客户端",
+  "description": "VMDesk — Hardware-isolated local Linux desktop workspaces on Windows with per-VM dual-hop proxy",
   "main": "electron/main.cjs",
   "scripts": {
     "dev:web": "vite --port 5178 --strictPort",

@@ -1,0 +1,55 @@
+#!/usr/bin/env sh
+set -eu
+
+# VMDesk pre-commit guard:
+# 1. Blocks local-only rules, TODO, secrets, and runtime binaries from ever entering Git.
+# 2. Scans staged diffs for accidental private keys.
+# 3. Runs scripts/check-docs-guard.ps1 when public docs are modified.
+
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR || true)
+if [ -z "$STAGED_FILES" ]; then
+  exit 0
+fi
+
+FORBIDDEN_FOUND=0
+
+for f in $STAGED_FILES; do
+  case "$f" in
+    AGENTS.md|TODO.md|.agents/rules/*|config.json|.env|.env.*|.worktrees/*|runtime/*|images/*|instances/*|shared/*|bin/*|*.qcow2|*.img|*.iso|*.exe|*.dll|*.log)
+      echo "[pre-commit] BLOCKED local-only or sensitive file: $f" >&2
+      FORBIDDEN_FOUND=1
+      ;;
+  esac
+done
+
+if [ "$FORBIDDEN_FOUND" -ne 0 ]; then
+  echo "[pre-commit] Remove these files from staging with: git reset HEAD -- <file>" >&2
+  exit 1
+fi
+
+# Check staged additions for private keys
+if git diff --cached --unified=0 -- . ':(exclude).githooks/*' ':(exclude)scripts/check-docs-guard.ps1' \
+  | grep -E '^\+.*-----BEGIN (OPENSSH |RSA |EC |DSA )?PRIVATE KEY-----' >/dev/null 2>&1; then
+  echo "[pre-commit] BLOCKED: Private key material detected in staged diff!" >&2
+  exit 1
+fi
+
+# Run docs & redline guard if any public doc, site, skill, or package metadata is staged
+DOCS_CHANGED=0
+for f in $STAGED_FILES; do
+  case "$f" in
+    README.md|README_EN.md|docs/*|site/*|skills/*|desktop/package.json|CHANGELOG.md)
+      DOCS_CHANGED=1
+      ;;
+  esac
+done
+
+if [ "$DOCS_CHANGED" -eq 1 ] && [ -f "scripts/check-docs-guard.ps1" ]; then
+  if command -v pwsh >/dev/null 2>&1; then
+    pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check-docs-guard.ps1
+  elif command -v powershell >/dev/null 2>&1; then
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-docs-guard.ps1
+  fi
+fi
+
+exit 0
