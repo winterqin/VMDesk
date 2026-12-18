@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to **VMDesk** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Repository engineering guardrails: `.githooks/pre-commit`, `scripts/install-hooks.ps1`, `scripts/wt.ps1`, `scripts/check-docs-guard.ps1`, and `scripts/verify-e2e.ps1`.
+- Architecture Decision Records (`docs/DECISIONS.md`) and Troubleshooting Playbook (`docs/TROUBLESHOOTING.md`).
+- CI upgrades: docs/link/redline guard, Electron main/preload syntax verification, and race-detector-enabled Go test execution when `gcc` is available.
+
+### Changed
+- Split GitHub Releases into rolling `nightly` prereleases on `master` pushes and versioned official releases triggered by `v*.*.*` tags or manual dispatch.
+- Refreshed `docs/DESIGN.md` and `desktop/package.json` metadata to accurately reflect SFTP sharing and core isolation positioning.
+
+## [0.1.0] - 2026-12-18
+
+### Added
+- **Stage 1**: Portable QEMU x86_64 + WHPX/TCG adaptive virtualization engine, SHA256-verified Ubuntu 24.04 base image download, pure-Go ISO9660 `cloud-init` seed generator, consistent hardware identity profiles, and single-binary `--json` Go CLI (`vmdesk.exe`).
+- **Stage 2**: Electron + React multi-tab desktop workspace client with embedded adaptive noVNC, one-click XFCE4 + TigerVNC desktop provisioning, per-VM sandboxed SFTP host folder mounts, token-isolated 3-tier clipboard sync, and `qcow2` `commit-template` workflow.
+- **Stage 3**: Driverless per-VM `gVisor netstack` L2 virtual gateway + dedicated `sing-box` single/dual-hop proxy engine (`direct` / `relay -> exit`), atomic live hot-switch with forced old-connection purge, Fail-Closed Kill Switch, remote proxy TCP DNS, L2 IPv6 drop, and host LAN blocking.
+- Automated Windows x64 release packaging (`Setup`, `Portable`, `Green ZIP`, standalone CLI, and `SHA256SUMS.txt`).
