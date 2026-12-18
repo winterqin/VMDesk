@@ -1,10 +1,6 @@
 <#
 .SYNOPSIS
   One-command Git Worktree lifecycle manager for VMDesk solo-dev workflow.
-.DESCRIPTION
-  Automates creating isolated feature/fix/docs worktrees under <repo>\.worktrees\<slug>,
-  syncing local-only AGENTS.md & .agents/rules/*.md into the new worktree, and cleaning up
-  after PR merge.
 .EXAMPLE
   .\scripts\wt.ps1 new feat/proxy-lock
   .\scripts\wt.ps1 list
@@ -32,7 +28,7 @@ $ErrorActionPreference = "Stop"
 
 function Get-MainRepoRoot {
   $commonDir = (git rev-parse --git-common-dir).Trim()
-  if (-not $commonDir) { throw "Not inside a git repository." }
+  if ($LASTEXITCODE -ne 0 -or -not $commonDir) { throw "Not inside a git repository." }
   $absCommon = if ([System.IO.Path]::IsPathRooted($commonDir)) {
     [System.IO.Path]::GetFullPath($commonDir)
   } else {
@@ -45,8 +41,16 @@ function Convert-BranchToSlug([string]$branchName) {
   $s = $branchName -replace '^(feat|fix|chore|docs|refactor|test|perf)/', ''
   $s = $s -replace '[^a-zA-Z0-9._-]', '-'
   $s = $s.Trim('-')
-  if (-not $s) { throw "Could not derive a valid slug from '$branchName'. Pass -Slug explicitly." }
+  if (-not $s -or $s -eq '.' -or $s -eq '..') {
+    throw "Could not derive a valid slug from '$branchName'. Pass -Slug explicitly."
+  }
   return $s
+}
+
+function Assert-SafeSlug([string]$s) {
+  if ([string]::IsNullOrWhiteSpace($s) -or $s -eq '.' -or $s -eq '..' -or $s -match '[\\/]' -or $s -notmatch '^[a-zA-Z0-9._-]+$') {
+    throw "Invalid slug '$s': must be a single path segment containing only [a-zA-Z0-9._-]."
+  }
 }
 
 $mainRoot = Get-MainRepoRoot
@@ -55,6 +59,7 @@ $wtRoot = Join-Path $mainRoot ".worktrees"
 switch ($Action) {
   "list" {
     git -C $mainRoot worktree list
+    if ($LASTEXITCODE -ne 0) { throw "git worktree list failed." }
     break
   }
 
@@ -65,6 +70,7 @@ switch ($Action) {
     if (-not $Slug) {
       $Slug = Convert-BranchToSlug $Target
     }
+    Assert-SafeSlug $Slug
     $wtPath = Join-Path $wtRoot $Slug
     if (Test-Path $wtPath) {
       throw "Worktree path already exists: $wtPath"
@@ -73,11 +79,12 @@ switch ($Action) {
     if (-not $NoFetch) {
       Write-Host "[wt] Fetching latest origin/master..." -ForegroundColor Cyan
       git -C $mainRoot fetch origin master
+      if ($LASTEXITCODE -ne 0) { throw "git fetch origin master failed (pass -NoFetch to work offline)." }
     }
 
     New-Item -ItemType Directory -Force -Path $wtRoot | Out-Null
 
-    $branchExists = git -C $mainRoot show-ref --verify --quiet "refs/heads/$Target"
+    git -C $mainRoot show-ref --verify --quiet "refs/heads/$Target"
     if ($LASTEXITCODE -eq 0) {
       Write-Host "[wt] Attaching existing local branch '$Target' at $wtPath" -ForegroundColor Cyan
       git -C $mainRoot worktree add $wtPath $Target
@@ -113,8 +120,8 @@ switch ($Action) {
       throw "Usage: .\scripts\wt.ps1 clean <branch-name-or-slug> [-Force]"
     }
 
-    # Resolve worktree path and branch name from git worktree list --porcelain
     $lines = git -C $mainRoot worktree list --porcelain
+    if ($LASTEXITCODE -ne 0) { throw "git worktree list failed." }
     $entries = @()
     $cur = @{}
     foreach ($line in $lines) {
@@ -153,10 +160,11 @@ switch ($Action) {
         Write-Host "[wt] Deleting local branch $branchName..." -ForegroundColor Cyan
         if ($Force) {
           git -C $mainRoot branch -D $branchName
+          if ($LASTEXITCODE -ne 0) { throw "git branch -D $branchName failed." }
         } else {
           git -C $mainRoot branch -d $branchName
           if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Branch '$branchName' is not marked fully merged (normal for squash-merged PRs). Re-run with -Force or 'git branch -D $branchName'."
+            Write-Warning "Branch '$branchName' is not marked fully merged (normal for squash-merged PRs). Delete it with: .\scripts\wt.ps1 clean $branchName -Force"
           }
         }
       }
@@ -166,10 +174,12 @@ switch ($Action) {
       if ($LASTEXITCODE -eq 0 -and $Target -ne "master" -and $Target -ne "main") {
         $flag = if ($Force) { "-D" } else { "-d" }
         git -C $mainRoot branch $flag $Target
+        if ($LASTEXITCODE -ne 0) { throw "git branch $flag $Target failed." }
       }
     }
 
     git -C $mainRoot worktree prune
+    if ($LASTEXITCODE -ne 0) { throw "git worktree prune failed." }
     Write-Host "[ok] Worktree cleanup complete." -ForegroundColor Green
     break
   }

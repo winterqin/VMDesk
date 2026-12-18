@@ -37,7 +37,7 @@ vmdesk vm create sandbox-b --image ubuntu-24.04-desktop --cpus 4 --memory 4096 -
 
 # 启动工作区并通过内置 Go SSH 执行命令
 vmdesk vm start sandbox-a --wait-ssh --json
-vmdesk vm exec sandbox-a -- "uname -a" --json
+vmdesk --json vm exec sandbox-a -- "uname -a"
 
 # 录入中转与出口节点（支持 socks5/http/shadowsocks/vless/vmess/trojan/hysteria2）
 vmdesk proxy node add relay-gw --type socks5 --server <RELAY_HOST> --port <PORT> --user <USER> --pass <PASS> --json

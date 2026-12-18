@@ -63,20 +63,26 @@ jobs:
       - name: Compute version, release tag & channel
         id: meta
         shell: pwsh
+        env:
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $pkg = Get-Content desktop\package.json -Raw | ConvertFrom-Json
-          $baseVer = $pkg.version
-          $eventName = "${{ github.event_name }}"
-          $refType = "${{ github.ref_type }}"
-          $refName = "${{ github.ref_name }}"
+          $baseVer = "$($pkg.version)".Trim()
+          $eventName = $env:GITHUB_EVENT_NAME
+          $refType = $env:GITHUB_REF_TYPE
+          $refName = $env:GITHUB_REF_NAME
+          $runNumber = $env:GITHUB_RUN_NUMBER
 
           $isPrerelease = "false"
           $isRollingNightly = "false"
 
           if ($eventName -eq "workflow_dispatch") {
-            $customTag = "${{ github.event.inputs.release_tag }}".Trim()
+            $customTag = "$($env:INPUT_RELEASE_TAG)".Trim()
             $tag = if ($customTag -ne "") { $customTag } else { "v$baseVer" }
-            $isPrerelease = if ("${{ github.event.inputs.prerelease }}" -eq "true") { "true" } else { "false" }
+            $isPrerelease = if ($env:INPUT_PRERELEASE -eq "true") { "true" } else { "false" }
             $relName = "VMDesk $tag"
           } elseif ($refType -eq "tag") {
             $tag = $refName
@@ -87,14 +93,18 @@ jobs:
             $tag = "nightly"
             $isPrerelease = "true"
             $isRollingNightly = "true"
-            $relName = "VMDesk Nightly (v$baseVer-build.${{ github.run_number }})"
+            $relName = "VMDesk Nightly (v$baseVer-build.$runNumber)"
           }
 
-          "version=$baseVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "release_name=$relName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "rolling_nightly=$isRollingNightly" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          if ($tag -notmatch '^[A-Za-z0-9._-]+$') {
+            throw "Invalid release tag '$tag': only [A-Za-z0-9._-] allowed."
+          }
+
+          "version=$baseVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "release_name=$relName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "rolling_nightly=$isRollingNightly" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
           Write-Output "Release Channel -> Tag: $tag | Name: $relName | Prerelease: $isPrerelease"
 
       - name: Setup Go
@@ -107,6 +117,9 @@ jobs:
         working-directory: core
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CGO_ENABLED = "0"
           go vet ./...
           go test -count=1 -v ./...
           New-Item -ItemType Directory -Force -Path ..\bin | Out-Null
@@ -116,6 +129,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Force -Path runtime\downloads, runtime\qemu, runtime\sing-box | Out-Null
 
           Write-Output "Downloading sing-box v$env:SINGBOX_VERSION..."
@@ -147,15 +161,20 @@ jobs:
         working-directory: desktop
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           pnpm install --no-frozen-lockfile
           pnpm run build:web
           pnpm exec electron-builder --win --x64 --publish never
 
       - name: Prepare release artifacts & SHA256SUMS
         shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $ver = "${{ steps.meta.outputs.version }}"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ver = $env:APP_VERSION
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
 
           Get-ChildItem desktop\release -File | Where-Object {
@@ -176,6 +195,8 @@ jobs:
         if: steps.meta.outputs.rolling_nightly == 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f nightly HEAD

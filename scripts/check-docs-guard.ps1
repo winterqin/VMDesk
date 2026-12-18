@@ -2,12 +2,13 @@
 .SYNOPSIS
   Automated repository guard for VMDesk public documentation, links, secrets, and tracked files.
 .DESCRIPTION
+  Compatible with both Windows PowerShell 5.1 and PowerShell 7+.
   Runs in CI and pre-commit hooks to catch:
-    1. Accidentally tracked local-only files (AGENTS.md, TODO.md, .agents/rules/*, config.json)
-    2. Broken relative Markdown links in README*.md, docs/*.md, skills/**/*.md
+    1. Accidentally tracked local-only files (AGENTS.md, TODO.md, .agents/rules/*, config.json, .env*)
+    2. Broken relative Markdown links OR links pointing to local-only/untracked files
     3. Public-facing redline regressions (private-test geo terms, eye-care marketing gimmick, private keys)
 .EXAMPLE
-  pwsh -File scripts/check-docs-guard.ps1
+  pwsh -NoProfile -File scripts/check-docs-guard.ps1
 #>
 [CmdletBinding()]
 param()
@@ -15,20 +16,31 @@ param()
 $ErrorActionPreference = "Stop"
 
 $repoRoot = (git rev-parse --show-toplevel).Trim()
-if (-not $repoRoot) {
+if ($LASTEXITCODE -ne 0 -or -not $repoRoot) {
   throw "Not inside a git repository."
+}
+$repoRootFull = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd('\', '/')
+
+function Get-RepoRelativePath([string]$FullPath) {
+  $p = [System.IO.Path]::GetFullPath($FullPath)
+  if ($p.StartsWith($repoRootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+    return $p.Substring($repoRootFull.Length).TrimStart('\', '/').Replace('\', '/')
+  }
+  return $p.Replace('\', '/')
 }
 
 $failures = New-Object System.Collections.Generic.List[string]
 
 # 1. Ensure local-only files are NOT tracked in git index
-$tracked = git -C $repoRoot ls-files
+$tracked = git -C $repoRoot -c core.quotepath=false ls-files
+if ($LASTEXITCODE -ne 0) { throw "git ls-files failed." }
+
 $forbiddenTrackedPatterns = @(
-  '^AGENTS\.md$',
-  '^TODO\.md$',
-  '^\.agents/rules/',
-  '^config\.json$',
-  '^\.env($|\.)'
+  '(?i)(^|/)AGENTS\.md$',
+  '(?i)(^|/)TODO\.md$',
+  '(?i)(^|/)\.agents/rules/',
+  '(?i)(^|/)config\.json$',
+  '(?i)(^|/)\.env($|\.(?!example$))'
 )
 foreach ($f in $tracked) {
   foreach ($pat in $forbiddenTrackedPatterns) {
@@ -64,24 +76,36 @@ if (Test-Path $pkgJson) { $publicScanFiles += Get-Item $pkgJson }
 $linkRegex = [regex]'!?\[[^\]]*\]\(([^)]+)\)'
 foreach ($file in $mdFiles) {
   $content = Get-Content -Path $file.FullName -Raw -Encoding UTF8
-  # Strip fenced code blocks before scanning links
+  if ([string]::IsNullOrEmpty($content)) { continue }
+
+  # Strip fenced code blocks and inline code spans before scanning links
   $stripped = [regex]::Replace($content, '(?s)```.*?```', '')
-  $relFile = [System.IO.Path]::GetRelativePath($repoRoot, $file.FullName)
+  $stripped = [regex]::Replace($stripped, '`[^`\r\n]+`', '')
+  $relFile = Get-RepoRelativePath $file.FullName
 
   foreach ($m in $linkRegex.Matches($stripped)) {
     $rawTarget = $m.Groups[1].Value.Trim()
-    # Ignore external URLs, anchors, mailto, data URIs
     if ($rawTarget -match '^(https?://|mailto:|#|data:)') { continue }
-    # Strip optional title and fragment
-    $target = ($rawTarget -split '\s+')[0]
-    $target = ($target -split '#')[0]
-    $target = ($target -split '\?')[0]
+    $target = (($rawTarget -split '\s+')[0] -split '#')[0] -split '\?' | Select-Object -First 1
     if (-not $target) { continue }
 
     $resolved = if ($target.StartsWith("/")) {
-      Join-Path $repoRoot $target.TrimStart("/")
+      Join-Path $repoRootFull $target.TrimStart("/")
     } else {
       Join-Path $file.DirectoryName $target
+    }
+
+    $resolvedRel = Get-RepoRelativePath $resolved
+    $pointsToLocalOnly = $false
+    foreach ($pat in $forbiddenTrackedPatterns) {
+      if ($resolvedRel -match $pat) {
+        $pointsToLocalOnly = $true
+        break
+      }
+    }
+    if ($pointsToLocalOnly) {
+      $failures.Add("Public doc links to local-only file in ${relFile}: '$rawTarget' ($resolvedRel)")
+      continue
     }
 
     if (-not (Test-Path $resolved)) {
@@ -96,12 +120,13 @@ $redlineRules = @(
   @{ Name = "Private-test relay term (香港中转)"; Pattern = '香港中转' },
   @{ Name = "Private-test timezone (Asia/Jakarta)"; Pattern = 'Asia/Jakarta' },
   @{ Name = "Deprecated eye-care gimmick"; Pattern = '淡黄色护眼|护眼风格' },
-  @{ Name = "Private key material"; Pattern = '-----BEGIN (OPENSSH |RSA |EC |DSA )?PRIVATE KEY-----' }
+  @{ Name = "Private key material"; Pattern = '-----BEGIN (OPENSSH |RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----' }
 )
 
 foreach ($file in $publicScanFiles) {
   $content = Get-Content -Path $file.FullName -Raw -Encoding UTF8
-  $relFile = [System.IO.Path]::GetRelativePath($repoRoot, $file.FullName)
+  if ([string]::IsNullOrEmpty($content)) { continue }
+  $relFile = Get-RepoRelativePath $file.FullName
   foreach ($rule in $redlineRules) {
     if ($content -match $rule.Pattern) {
       $failures.Add("Redline violation [$($rule.Name)] in $relFile")

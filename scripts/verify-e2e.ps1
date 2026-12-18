@@ -5,11 +5,11 @@
   Runs structured assertions against a live VMDesk installation:
     -Mode smoke : Non-destructive host check (vmdesk doctor, image list, vm list, daemon health).
     -Mode vm    : Deep isolation & anti-leak check against a specified running VM
-                  (SSH readiness, hardware identity, IPv6 disabled, host LAN blocked,
-                   Kill Switch & proxy egress check).
+                  (SSH readiness, hardware identity, IPv6 disabled, RFC1918/metadata LAN blocked,
+                   active netgw & proxy egress verification).
 .EXAMPLE
-  pwsh -File scripts/verify-e2e.ps1 -Mode smoke
-  pwsh -File scripts/verify-e2e.ps1 -Mode vm -VmName sandbox-a
+  pwsh -NoProfile -File scripts/verify-e2e.ps1 -Mode smoke
+  pwsh -NoProfile -File scripts/verify-e2e.ps1 -Mode vm -VmName sandbox-a
 #>
 [CmdletBinding()]
 param(
@@ -27,7 +27,7 @@ function Resolve-VmdeskBin {
   if ($VmdeskBin -and (Test-Path $VmdeskBin)) { return $VmdeskBin }
   if ($env:VMDESK_BIN -and (Test-Path $env:VMDESK_BIN)) { return $env:VMDESK_BIN }
   $repoRoot = (git rev-parse --show-toplevel 2>$null)
-  if ($repoRoot) {
+  if ($LASTEXITCODE -eq 0 -and $repoRoot) {
     $candidate = Join-Path $repoRoot.Trim() "bin\vmdesk.exe"
     if (Test-Path $candidate) { return $candidate }
   }
@@ -51,34 +51,40 @@ function Assert-Check([string]$Name, [scriptblock]$Body) {
 }
 
 function Invoke-VmdeskJson([string]$Bin, [string[]]$CliArgs) {
-  $raw = & $Bin @CliArgs --json 2>&1 | Out-String
-  if ($LASTEXITCODE -ne 0) {
-    throw "vmdesk exited $LASTEXITCODE : $raw"
+  # Global --json MUST appear before any `--` separator (e.g. `vm exec <name> -- <cmd>`).
+  # Keep stderr separate from stdout so non-JSON warnings never corrupt parsing.
+  $stdout = (& $Bin --json @CliArgs) | Out-String
+  $code = $LASTEXITCODE
+  if ($code -ne 0) {
+    throw "vmdesk exited $code : $($stdout.Trim())"
   }
-  return ($raw | ConvertFrom-Json)
+  if ([string]::IsNullOrWhiteSpace($stdout)) {
+    throw "vmdesk produced empty stdout"
+  }
+  return ($stdout | ConvertFrom-Json)
 }
 
 $bin = Resolve-VmdeskBin
 Write-Host "=== VMDesk QA Verification (mode=$Mode, bin=$bin) ===" -ForegroundColor Cyan
 
 # --- Smoke Checks ---
-Assert-Check "vmdesk doctor --json returns ok=true" {
+Assert-Check "vmdesk --json doctor returns ok=true" {
   $res = Invoke-VmdeskJson $bin @("doctor")
   if (-not $res.ok) { throw "doctor ok=false" }
   Write-Host "         accel=$($res.doctor.recommended_accel) whpx=$($res.doctor.whpx_available)" -ForegroundColor DarkGray
 }
 
-Assert-Check "vmdesk image list --json succeeds" {
+Assert-Check "vmdesk --json image list succeeds" {
   $res = Invoke-VmdeskJson $bin @("image", "list")
   if (-not $res.ok) { throw "image list ok=false" }
 }
 
-Assert-Check "vmdesk vm list --json succeeds" {
+Assert-Check "vmdesk --json vm list succeeds" {
   $res = Invoke-VmdeskJson $bin @("vm", "list")
   if (-not $res.ok) { throw "vm list ok=false" }
 }
 
-Assert-Check "Daemon /api/health responds (if daemon running)" {
+Assert-Check "Daemon /api/health responds (required in vm mode)" {
   try {
     $health = Invoke-RestMethod -Uri "http://$DaemonAddr/api/health" -TimeoutSec 3
     if (-not $health.ok) { throw "health ok=false" }
@@ -97,15 +103,16 @@ if ($Mode -eq "vm") {
 
   Assert-Check "VM '$VmName' is running" {
     $st = Invoke-VmdeskJson $bin @("vm", "status", $VmName)
-    if ($st.state -ne "running") {
-      throw "expected state=running, got '$($st.state)'"
+    $state = $st.status.state
+    if ($state -ne "running") {
+      throw "expected status.state=running, got '$state'"
     }
   }
 
   Assert-Check "Built-in Go SSH exec works inside '$VmName'" {
     $out = Invoke-VmdeskJson $bin @("vm", "exec", $VmName, "--", "uname -s && whoami")
     if (-not $out.ok -or ($out.stdout -notmatch "Linux")) {
-      throw "unexpected exec output"
+      throw "unexpected exec output: $($out.stdout)"
     }
   }
 
@@ -117,26 +124,47 @@ if ($Mode -eq "vm") {
   }
 
   Assert-Check "Guest hardware identity does not expose raw QEMU NIC OUI 52:54:00" {
-    $out = Invoke-VmdeskJson $bin @("vm", "exec", $VmName, "--", "ip -o link show | awk '{print \$17}'")
-    if ($out.stdout -match "(?i)52:54:00") {
-      throw "detected default QEMU MAC OUI 52:54:00"
+    $out = Invoke-VmdeskJson $bin @("vm", "exec", $VmName, "--", 'cat /sys/class/net/*/address')
+    $macs = $out.stdout.Trim()
+    if ([string]::IsNullOrWhiteSpace($macs)) {
+      throw "failed to read guest NIC MAC addresses"
+    }
+    if ($macs -match "(?i)52:54:00") {
+      throw "detected default QEMU MAC OUI 52:54:00 in:`n$macs"
     }
   }
 
-  Assert-Check "Guest cannot reach host loopback daemon port directly" {
-    $out = & $bin vm exec $VmName -- "curl -sS --max-time 3 http://10.88.0.1:17890/api/health >/dev/null && echo LEAK || echo BLOCKED" --json | ConvertFrom-Json
-    if ($out.stdout -match "LEAK") {
-      throw "guest was able to reach host daemon on gateway IP!"
+  Assert-Check "Guest cannot reach link-local metadata / blocked gateway port (netgw LAN isolation)" {
+    $before = Invoke-VmdeskJson $bin @("proxy", "status", $VmName)
+    $beforeBlocked = if ($before.gateway -and $null -ne $before.gateway.blocked_lan_conns) { [int64]$before.gateway.blocked_lan_conns } else { 0 }
+
+    $probeCmd = 'curl -sS --max-time 3 http://169.254.169.254/ >/dev/null 2>&1 && echo LEAK || echo BLOCKED'
+    $out = Invoke-VmdeskJson $bin @("vm", "exec", $VmName, "--", $probeCmd)
+    if ($out.stdout.Trim() -ne "BLOCKED") {
+      throw "expected BLOCKED for link-local probe, got: '$($out.stdout.Trim())'"
+    }
+
+    $after = Invoke-VmdeskJson $bin @("proxy", "status", $VmName)
+    if ($after.gateway -and $after.gateway.active) {
+      $afterBlocked = [int64]$after.gateway.blocked_lan_conns
+      if ($afterBlocked -le $beforeBlocked) {
+        throw "expected gateway.blocked_lan_conns to increment ($beforeBlocked -> $afterBlocked)"
+      }
+      Write-Host "         blocked_lan_conns: $beforeBlocked -> $afterBlocked" -ForegroundColor DarkGray
     }
   }
 
   Assert-Check "Proxy status reports active gateway when mode != system" {
     $ps = Invoke-VmdeskJson $bin @("proxy", "status", $VmName)
     if (-not $ps.ok) { throw "proxy status ok=false" }
-    Write-Host "         mode=$($ps.config.mode) kill_switch=$($ps.config.kill_switch) block_ipv6=$($ps.config.block_ipv6)" -ForegroundColor DarkGray
+    $pmode = $ps.proxy.mode
+    if ($pmode -ne "system" -and (-not $ps.gateway -or -not $ps.gateway.active)) {
+      throw "proxy mode is '$pmode' but gateway.active is not true"
+    }
+    Write-Host "         mode=$pmode kill_switch=$($ps.proxy.kill_switch) block_ipv6=$($ps.proxy.block_ipv6) gw_active=$($ps.gateway.active)" -ForegroundColor DarkGray
   }
 
-  Assert-Check "Proxy egress test succeeds (or fails closed when kill switch is on)" {
+  Assert-Check "Proxy egress test returns ok=true" {
     $pt = Invoke-VmdeskJson $bin @("proxy", "test", $VmName)
     if (-not $pt.ok) { throw "proxy test returned ok=false" }
   }

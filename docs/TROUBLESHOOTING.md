@@ -54,7 +54,7 @@ vmdesk vm logs <name> --type serial --tail 120 --json
 2. 检查守护进程健康状态：`Invoke-RestMethod http://127.0.0.1:17890/api/health`。
 3. 通过内置 SSH 检查 Guest 内 TigerVNC 服务状态：
    ```powershell
-   vmdesk vm exec <name> -- "systemctl status vncserver@1 --no-pager || pgrep -af Xtigervnc" --json
+   vmdesk --json vm exec <name> -- "systemctl status display-vnc.service --no-pager || pgrep -af Xtigervnc"
    ```
 
 ---

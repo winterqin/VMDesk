@@ -14,7 +14,10 @@ jobs:
 
       - name: Docs, Links & Repo Redline Guard
         shell: pwsh
-        run: pwsh -NoProfile -File scripts/check-docs-guard.ps1
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          pwsh -NoProfile -File scripts/check-docs-guard.ps1
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -27,6 +30,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           go vet ./...
           # Enable race detector when MinGW/gcc is available on Windows runner
           if (-not (Get-Command gcc -ErrorAction SilentlyContinue) -and (Test-Path "C:\msys64\mingw64\bin\gcc.exe")) {
@@ -38,8 +42,11 @@ jobs:
             go test -race -count=1 -v ./...
           } else {
             Write-Host "gcc not found; running Go tests without -race..."
+            $env:CGO_ENABLED = "0"
             go test -count=1 -v ./...
           }
+          # Build the same portable CGO_ENABLED=0 binary as release.yml
+          $env:CGO_ENABLED = "0"
           go build -o ..\bin\vmdesk.exe .\cmd\vmdesk
 
       - name: Setup Node.js & pnpm
@@ -55,6 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           node --check electron/main.cjs
           node --check electron/preload.cjs
           pnpm install --no-frozen-lockfile
