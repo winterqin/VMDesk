@@ -125,18 +125,45 @@ type ProxyNode struct {
 	CreatedAt string         `json:"created_at,omitempty"`
 }
 
-// GlobalConfig 存放全局代理节点库及默认配置。
+// ProxyTestResult 记录某条代理线路最近一次真实端到端测速结果。
+type ProxyTestResult struct {
+	OK        bool   `json:"ok"`
+	LatencyMs int64  `json:"latency_ms"`
+	IP        string `json:"ip,omitempty"`
+	Country   string `json:"country,omitempty"`
+	City      string `json:"city,omitempty"`
+	Org       string `json:"org,omitempty"`
+	Timezone  string `json:"timezone,omitempty"`
+	Error     string `json:"error,omitempty"`
+	TestedAt  string `json:"tested_at"`
+}
+
+// ProxyProfile 定义一条组合好的代理线路（单出口直连，或 1 个中转节点 + 1 个出口节点）。
+type ProxyProfile struct {
+	Name      string           `json:"name"`
+	Mode      string           `json:"mode"` // direct | relay
+	RelayNode string           `json:"relay_node,omitempty"`
+	ExitNode  string           `json:"exit_node"`
+	Region    string           `json:"region,omitempty"`
+	Note      string           `json:"note,omitempty"`
+	LastTest  *ProxyTestResult `json:"last_test,omitempty"`
+	CreatedAt string           `json:"created_at,omitempty"`
+}
+
+// GlobalConfig 存放全局节点库、组合好的代理线路库及默认配置。
 type GlobalConfig struct {
-	DaemonAddr   string               `json:"daemon_addr"`
-	DefaultImage string               `json:"default_image"`
-	ProxyNodes   map[string]ProxyNode `json:"proxy_nodes"`
+	DaemonAddr    string                  `json:"daemon_addr"`
+	DefaultImage  string                  `json:"default_image"`
+	ProxyNodes    map[string]ProxyNode    `json:"proxy_nodes"`
+	ProxyProfiles map[string]ProxyProfile `json:"proxy_profiles"`
 }
 
 func LoadGlobalConfig(p Paths) (*GlobalConfig, error) {
 	cfg := &GlobalConfig{
-		DaemonAddr:   "127.0.0.1:17890",
-		DefaultImage: "ubuntu-24.04-cloud.img",
-		ProxyNodes:   map[string]ProxyNode{},
+		DaemonAddr:    "127.0.0.1:17890",
+		DefaultImage:  "ubuntu-24.04-cloud.img",
+		ProxyNodes:    map[string]ProxyNode{},
+		ProxyProfiles: map[string]ProxyProfile{},
 	}
 	data, err := os.ReadFile(p.GlobalConfigFile())
 	if err != nil {
@@ -150,6 +177,9 @@ func LoadGlobalConfig(p Paths) (*GlobalConfig, error) {
 	}
 	if cfg.ProxyNodes == nil {
 		cfg.ProxyNodes = map[string]ProxyNode{}
+	}
+	if cfg.ProxyProfiles == nil {
+		cfg.ProxyProfiles = map[string]ProxyProfile{}
 	}
 	if cfg.DaemonAddr == "" {
 		cfg.DaemonAddr = "127.0.0.1:17890"
@@ -165,7 +195,31 @@ func SaveGlobalConfig(p Paths, cfg *GlobalConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p.GlobalConfigFile(), data, 0o600)
+	dst := p.GlobalConfigFile()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), "config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		// Windows fallback if destination exists under older filesystems
+		if werr := os.WriteFile(dst, data, 0o600); werr != nil {
+			_ = os.Remove(tmpPath)
+			return werr
+		}
+		_ = os.Remove(tmpPath)
+	}
+	return nil
 }
 
 // HardwareMask 定义虚拟机硬件特征伪装参数，按 VM 持久化保持一致。
@@ -186,14 +240,25 @@ type HardwareMask struct {
 	DiskSerial   string `json:"disk_serial"`
 }
 
-// VMProxyConfig 定义单台 VM 的双层代理策略。
+// VMProxyConfig 定义单台 VM 的双层代理策略（可引用全局代理线路 ProfileName）。
 type VMProxyConfig struct {
-	Mode       string `json:"mode"`        // system | direct | relay
-	ExitNode   string `json:"exit_node"`   // 出口节点名称
-	RelayNode  string `json:"relay_node"`  // 中转节点名称（mode=relay 时生效）
-	KillSwitch bool   `json:"kill_switch"` // 代理异常时断网不回落宿主机
-	BlockIPv6  bool   `json:"block_ipv6"`  // 禁用 IPv6 防止泄漏
-	RemoteDNS  bool   `json:"remote_dns"`  // DNS 全走远端出口解析
+	ProfileName string `json:"profile_name,omitempty"` // 关联的全局代理线路名称
+	Mode        string `json:"mode"`                   // system | direct | relay
+	ExitNode    string `json:"exit_node"`              // 出口节点名称
+	RelayNode   string `json:"relay_node"`             // 中转节点名称（mode=relay 时生效）
+	KillSwitch  bool   `json:"kill_switch"`            // 代理异常时断网不回落宿主机
+	BlockIPv6   bool   `json:"block_ipv6"`             // 禁用 IPv6 防止泄漏
+	RemoteDNS   bool   `json:"remote_dns"`             // DNS 全走远端出口解析
+}
+
+// DisplayConfig 控制单个工作区的分辨率、缩放与 VNC 流畅度设置。
+type DisplayConfig struct {
+	ResolutionMode  string `json:"resolution_mode,omitempty"` // auto | fixed
+	Width           int    `json:"width,omitempty"`
+	Height          int    `json:"height,omitempty"`
+	Quality         string `json:"quality,omitempty"`          // fast | balanced | sharp
+	ScaleMode       string `json:"scale_mode,omitempty"`       // fit | native
+	PerformanceMode bool   `json:"performance_mode,omitempty"` // 关闭 XFCE 窗口特效 + Firefox 顺滑优化
 }
 
 // MountSpec 定义宿主机到 VM 的目录挂载。
@@ -225,6 +290,7 @@ type VMConfig struct {
 	Accel            string          `json:"accel"` // auto | whpx | tcg
 	DesktopInstalled bool            `json:"desktop_installed"`
 	Hardware         HardwareMask    `json:"hardware"`
+	Display          DisplayConfig   `json:"display"`
 	Proxy            VMProxyConfig   `json:"proxy"`
 	Mounts           []MountSpec     `json:"mounts"`
 	Clipboard        ClipboardConfig `json:"clipboard"`
@@ -303,6 +369,21 @@ func ValidateVMName(name string) error {
 		if !ok {
 			return fmt.Errorf("invalid vm name %q: only alphanumeric, '-' and '_' allowed", name)
 		}
+	}
+	return nil
+}
+
+// ValidateProxyProfileName 校验代理线路名称（禁止空值、路径分隔符与 '..'，支持中英文、数字与常见连接符）。
+func ValidateProxyProfileName(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || len(trimmed) > 64 {
+		return fmt.Errorf("invalid proxy profile name %q: must be 1..64 chars", name)
+	}
+	if trimmed != name {
+		return fmt.Errorf("invalid proxy profile name %q: leading/trailing whitespace not allowed", name)
+	}
+	if strings.ContainsAny(name, `/\?#%`) || strings.Contains(name, "..") {
+		return fmt.Errorf("invalid proxy profile name %q: path separators, URL delimiters, and '..' are not allowed", name)
 	}
 	return nil
 }

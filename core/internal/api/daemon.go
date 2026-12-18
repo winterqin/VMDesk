@@ -16,6 +16,7 @@ import (
 	"vmdesk/internal/desktop"
 	"vmdesk/internal/doctor"
 	"vmdesk/internal/image"
+	"vmdesk/internal/proxy"
 	"vmdesk/internal/qemu"
 	"vmdesk/internal/share"
 	"vmdesk/internal/vncproxy"
@@ -48,6 +49,7 @@ type Daemon struct {
 	clip   *clipboard.Broker
 	gwCtrl GatewayController
 	mu     sync.Mutex
+	cfgMu  sync.Mutex
 	shares map[string]*share.Server
 	jobs   map[string]*JobStatus
 }
@@ -66,6 +68,25 @@ func NewDaemon(p config.Paths, addr string, gw GatewayController) *Daemon {
 	}
 }
 
+// Handler 构建完整 Daemon HTTP 路由（便于 ListenAndServe 与 httptest 单元测试共用）。
+func (d *Daemon) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", d.handleHealth)
+	mux.HandleFunc("/api/doctor", d.handleDoctor)
+	mux.HandleFunc("/api/images", d.handleImages)
+	mux.HandleFunc("/api/images/pull", d.handleImagePull)
+	mux.HandleFunc("/api/vms", d.handleVMs)
+	mux.HandleFunc("/api/vms/", d.handleVMSub)
+	mux.HandleFunc("/api/proxy/nodes", d.handleProxyNodes)
+	mux.HandleFunc("/api/proxy/nodes/", d.handleProxyNodeSub)
+	mux.HandleFunc("/api/proxy/profiles", d.handleProxyProfiles)
+	mux.HandleFunc("/api/proxy/profiles/", d.handleProxyProfileSub)
+	mux.HandleFunc("/api/jobs/", d.handleJob)
+	mux.HandleFunc("/api/guest/", d.handleGuestAgent)
+	mux.HandleFunc("/ws/vms/", d.handleVNCWS)
+	return withCORS(mux)
+}
+
 func (d *Daemon) ListenAndServe() error {
 	if err := d.paths.EnsureBaseDirs(); err != nil {
 		return err
@@ -79,22 +100,9 @@ func (d *Daemon) ListenAndServe() error {
 		}
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/health", d.handleHealth)
-	mux.HandleFunc("/api/doctor", d.handleDoctor)
-	mux.HandleFunc("/api/images", d.handleImages)
-	mux.HandleFunc("/api/images/pull", d.handleImagePull)
-	mux.HandleFunc("/api/vms", d.handleVMs)
-	mux.HandleFunc("/api/vms/", d.handleVMSub)
-	mux.HandleFunc("/api/proxy/nodes", d.handleProxyNodes)
-	mux.HandleFunc("/api/proxy/nodes/", d.handleProxyNodeSub)
-	mux.HandleFunc("/api/jobs/", d.handleJob)
-	mux.HandleFunc("/api/guest/", d.handleGuestAgent)
-	mux.HandleFunc("/ws/vms/", d.handleVNCWS)
-
 	srv := &http.Server{
 		Addr:              d.addr,
-		Handler:           withCORS(mux),
+		Handler:           d.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return srv.ListenAndServe()
@@ -293,6 +301,10 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := parts[0]
+	if err := config.ValidateVMName(name); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
 	sub := ""
 	if len(parts) > 1 {
 		sub = parts[1]
@@ -504,6 +516,12 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 	case "proxy":
 		d.handleVMProxy(w, r, name, parts[2:])
 
+	case "config":
+		d.handleVMConfigUpdate(w, r, name)
+
+	case "optimize-desktop":
+		d.handleOptimizeDesktop(w, r, name)
+
 	case "vnc-ready":
 		rt, err := config.LoadVMRuntime(d.paths, name)
 		if err != nil {
@@ -666,13 +684,15 @@ func (d *Daemon) handleGuestAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleProxyNodes(w http.ResponseWriter, r *http.Request) {
-	gcfg, err := config.LoadGlobalConfig(d.paths)
-	if err != nil {
-		writeErr(w, 500, err)
-		return
-	}
 	switch r.Method {
 	case http.MethodGet:
+		d.cfgMu.Lock()
+		gcfg, err := config.LoadGlobalConfig(d.paths)
+		d.cfgMu.Unlock()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
 		writeJSON(w, 200, map[string]any{"ok": true, "nodes": gcfg.ProxyNodes})
 	case http.MethodPost:
 		var node config.ProxyNode
@@ -680,6 +700,8 @@ func (d *Daemon) handleProxyNodes(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
+		node.Name = strings.TrimSpace(node.Name)
+		node.Server = strings.TrimSpace(node.Server)
 		if node.Name == "" || node.Server == "" || node.Port <= 0 {
 			writeErr(w, 400, fmt.Errorf("name, server and port are required"))
 			return
@@ -688,8 +710,18 @@ func (d *Daemon) handleProxyNodes(w http.ResponseWriter, r *http.Request) {
 			node.Type = "socks5"
 		}
 		node.CreatedAt = config.NowRFC3339()
+
+		d.cfgMu.Lock()
+		gcfg, err := config.LoadGlobalConfig(d.paths)
+		if err != nil {
+			d.cfgMu.Unlock()
+			writeErr(w, 500, err)
+			return
+		}
 		gcfg.ProxyNodes[node.Name] = node
-		if err := config.SaveGlobalConfig(d.paths, gcfg); err != nil {
+		err = config.SaveGlobalConfig(d.paths, gcfg)
+		d.cfgMu.Unlock()
+		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}
@@ -708,14 +740,15 @@ func (d *Daemon) handleProxyNodeSub(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeName := parts[0]
 
-	gcfg, err := config.LoadGlobalConfig(d.paths)
-	if err != nil {
-		writeErr(w, 500, err)
-		return
-	}
-
 	// POST /api/proxy/nodes/{name}/ping — 测试代理节点 TCP 连通性与延迟
 	if len(parts) == 2 && parts[1] == "ping" && r.Method == http.MethodPost {
+		d.cfgMu.Lock()
+		gcfg, err := config.LoadGlobalConfig(d.paths)
+		d.cfgMu.Unlock()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
 		node, ok := gcfg.ProxyNodes[nodeName]
 		if !ok {
 			writeErr(w, 404, fmt.Errorf("node %q not found", nodeName))
@@ -742,13 +775,408 @@ func (d *Daemon) handleProxyNodeSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(parts) != 1 {
+		writeErr(w, 404, fmt.Errorf("unknown proxy node action"))
+		return
+	}
 	if r.Method != http.MethodDelete {
 		writeErr(w, 405, fmt.Errorf("method not allowed"))
 		return
 	}
+	d.cfgMu.Lock()
+	gcfg, err := config.LoadGlobalConfig(d.paths)
+	if err != nil {
+		d.cfgMu.Unlock()
+		writeErr(w, 500, err)
+		return
+	}
 	delete(gcfg.ProxyNodes, nodeName)
-	_ = config.SaveGlobalConfig(d.paths, gcfg)
+	err = config.SaveGlobalConfig(d.paths, gcfg)
+	d.cfgMu.Unlock()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
 	writeJSON(w, 200, map[string]any{"ok": true, "removed": nodeName})
+}
+
+func (d *Daemon) handleProxyProfiles(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		d.cfgMu.Lock()
+		gcfg, err := config.LoadGlobalConfig(d.paths)
+		d.cfgMu.Unlock()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "profiles": gcfg.ProxyProfiles})
+	case http.MethodPost:
+		var prof config.ProxyProfile
+		if err := json.NewDecoder(r.Body).Decode(&prof); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		prof.Name = strings.TrimSpace(prof.Name)
+		if err := config.ValidateProxyProfileName(prof.Name); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if prof.ExitNode == "" {
+			writeErr(w, 400, fmt.Errorf("代理名称与出口节点不能为空"))
+			return
+		}
+		if prof.Mode == "" {
+			if prof.RelayNode != "" {
+				prof.Mode = "relay"
+			} else {
+				prof.Mode = "direct"
+			}
+		}
+		if prof.Mode != "direct" && prof.Mode != "relay" {
+			writeErr(w, 400, fmt.Errorf("invalid proxy profile mode %q: must be 'direct' or 'relay'", prof.Mode))
+			return
+		}
+
+		d.cfgMu.Lock()
+		gcfg, err := config.LoadGlobalConfig(d.paths)
+		if err != nil {
+			d.cfgMu.Unlock()
+			writeErr(w, 500, err)
+			return
+		}
+		if _, ok := gcfg.ProxyNodes[prof.ExitNode]; !ok {
+			d.cfgMu.Unlock()
+			writeErr(w, 400, fmt.Errorf("出口节点 %q 不存在于节点库", prof.ExitNode))
+			return
+		}
+		if prof.Mode == "relay" {
+			if _, ok := gcfg.ProxyNodes[prof.RelayNode]; !ok {
+				d.cfgMu.Unlock()
+				writeErr(w, 400, fmt.Errorf("中转节点 %q 不存在于节点库", prof.RelayNode))
+				return
+			}
+		} else {
+			prof.RelayNode = ""
+		}
+		if old, exists := gcfg.ProxyProfiles[prof.Name]; exists {
+			chainChanged := old.Mode != prof.Mode || old.RelayNode != prof.RelayNode || old.ExitNode != prof.ExitNode
+			if chainChanged {
+				prof.LastTest = nil
+			} else if prof.LastTest == nil {
+				prof.LastTest = old.LastTest
+			}
+			if prof.CreatedAt == "" {
+				prof.CreatedAt = old.CreatedAt
+			}
+		} else {
+			prof.LastTest = nil
+		}
+		if prof.CreatedAt == "" {
+			prof.CreatedAt = config.NowRFC3339()
+		}
+		gcfg.ProxyProfiles[prof.Name] = prof
+		err = config.SaveGlobalConfig(d.paths, gcfg)
+		d.cfgMu.Unlock()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "profile": prof})
+	default:
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+	}
+}
+
+func (d *Daemon) handleProxyProfileSub(w http.ResponseWriter, r *http.Request) {
+	trimmed := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/proxy/profiles/"), "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeErr(w, 404, fmt.Errorf("missing profile name"))
+		return
+	}
+	profName := parts[0]
+
+	// POST /api/proxy/profiles/{name}/test — 真实走 sing-box 跑通整条代理链路测速与查出口 IP
+	if len(parts) == 2 && parts[1] == "test" && r.Method == http.MethodPost {
+		d.cfgMu.Lock()
+		snapCfg, err := config.LoadGlobalConfig(d.paths)
+		d.cfgMu.Unlock()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		prof, ok := snapCfg.ProxyProfiles[profName]
+		if !ok {
+			writeErr(w, 404, fmt.Errorf("代理线路 %q 不存在", profName))
+			return
+		}
+		// Run end-to-end sing-box probe WITHOUT holding cfgMu, then reload latest config before persisting.
+		res := proxy.TestProfile(d.paths, prof, snapCfg)
+
+		d.cfgMu.Lock()
+		latestCfg, lerr := config.LoadGlobalConfig(d.paths)
+		if lerr != nil {
+			d.cfgMu.Unlock()
+			writeErr(w, 500, lerr)
+			return
+		}
+		latestProf, stillExists := latestCfg.ProxyProfiles[profName]
+		if stillExists {
+			// Only attach LastTest if the profile's chain wasn't mutated while the probe ran.
+			if latestProf.Mode == prof.Mode && latestProf.RelayNode == prof.RelayNode && latestProf.ExitNode == prof.ExitNode {
+				latestProf.LastTest = &res
+				latestCfg.ProxyProfiles[profName] = latestProf
+				if serr := config.SaveGlobalConfig(d.paths, latestCfg); serr != nil {
+					d.cfgMu.Unlock()
+					writeErr(w, 500, serr)
+					return
+				}
+			}
+			prof = latestProf
+		}
+		d.cfgMu.Unlock()
+
+		writeJSON(w, 200, map[string]any{"ok": true, "profile": prof, "result": res})
+		return
+	}
+
+	if len(parts) != 1 {
+		writeErr(w, 404, fmt.Errorf("unknown proxy profile action"))
+		return
+	}
+	if r.Method != http.MethodDelete {
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+		return
+	}
+	d.cfgMu.Lock()
+	gcfg, err := config.LoadGlobalConfig(d.paths)
+	if err != nil {
+		d.cfgMu.Unlock()
+		writeErr(w, 500, err)
+		return
+	}
+	delete(gcfg.ProxyProfiles, profName)
+	err = config.SaveGlobalConfig(d.paths, gcfg)
+	d.cfgMu.Unlock()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "removed": profName})
+}
+
+func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, name string) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+		return
+	}
+	vm, err := config.LoadVMConfig(d.paths, name)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	var req struct {
+		CPUs      *int                  `json:"cpus"`
+		MemoryMB  *int                  `json:"memory_mb"`
+		Timezone  *string               `json:"timezone"`
+		Locale    *string               `json:"locale"`
+		RegionTag *string               `json:"region_tag"`
+		Display   *config.DisplayConfig `json:"display"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+
+	tzChanged := false
+	if req.CPUs != nil {
+		if *req.CPUs < 1 || *req.CPUs > 16 {
+			writeErr(w, 400, fmt.Errorf("invalid cpus %d: must be 1..16", *req.CPUs))
+			return
+		}
+		vm.CPUs = *req.CPUs
+	}
+	if req.MemoryMB != nil {
+		if *req.MemoryMB < 1024 || *req.MemoryMB > 32768 {
+			writeErr(w, 400, fmt.Errorf("invalid memory_mb %d: must be 1024..32768", *req.MemoryMB))
+			return
+		}
+		vm.MemoryMB = *req.MemoryMB
+	}
+	if req.Timezone != nil && strings.TrimSpace(*req.Timezone) != "" {
+		tz := strings.TrimSpace(*req.Timezone)
+		if !isSafeTimezone(tz) {
+			writeErr(w, 400, fmt.Errorf("invalid timezone %q", tz))
+			return
+		}
+		if tz != vm.Timezone {
+			vm.Timezone = tz
+			tzChanged = true
+		}
+	}
+	if req.Locale != nil && strings.TrimSpace(*req.Locale) != "" {
+		vm.Locale = strings.TrimSpace(*req.Locale)
+	}
+	if req.RegionTag != nil {
+		vm.RegionTag = strings.TrimSpace(*req.RegionTag)
+	}
+	resChanged := false
+	if req.Display != nil {
+		prevDisp := vm.Display
+		nextDisp := prevDisp
+		if req.Display.ResolutionMode != "" {
+			if req.Display.ResolutionMode != "auto" && req.Display.ResolutionMode != "fixed" {
+				writeErr(w, 400, fmt.Errorf("invalid resolution_mode %q", req.Display.ResolutionMode))
+				return
+			}
+			nextDisp.ResolutionMode = req.Display.ResolutionMode
+		}
+		if req.Display.Width != 0 {
+			nextDisp.Width = req.Display.Width
+		}
+		if req.Display.Height != 0 {
+			nextDisp.Height = req.Display.Height
+		}
+		if req.Display.Quality != "" {
+			if req.Display.Quality != "fast" && req.Display.Quality != "balanced" && req.Display.Quality != "sharp" {
+				writeErr(w, 400, fmt.Errorf("invalid quality %q", req.Display.Quality))
+				return
+			}
+			nextDisp.Quality = req.Display.Quality
+		}
+		if req.Display.ScaleMode != "" {
+			if req.Display.ScaleMode != "fit" && req.Display.ScaleMode != "native" {
+				writeErr(w, 400, fmt.Errorf("invalid scale_mode %q", req.Display.ScaleMode))
+				return
+			}
+			nextDisp.ScaleMode = req.Display.ScaleMode
+		}
+		if req.Display.PerformanceMode {
+			nextDisp.PerformanceMode = true
+		}
+		if nextDisp.ResolutionMode == "fixed" && (nextDisp.Width < 640 || nextDisp.Width > 7680 || nextDisp.Height < 480 || nextDisp.Height > 4320) {
+			writeErr(w, 400, fmt.Errorf("invalid fixed resolution %dx%d", nextDisp.Width, nextDisp.Height))
+			return
+		}
+		vm.Display = nextDisp
+		if nextDisp.ResolutionMode == "fixed" &&
+			(prevDisp.ResolutionMode != nextDisp.ResolutionMode || prevDisp.Width != nextDisp.Width || prevDisp.Height != nextDisp.Height) {
+			resChanged = true
+		}
+	}
+
+	if err := config.SaveVMConfig(d.paths, vm); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+
+	appliedLive := []string{}
+	liveWarnings := []string{}
+	if qemu.IsRunning(d.paths, name) {
+		if tzChanged {
+			_, stderr, code, err := qemu.ExecSSH(d.paths, name, fmt.Sprintf("sudo timedatectl set-timezone -- %q", vm.Timezone), 12*time.Second)
+			if err == nil && code == 0 {
+				appliedLive = append(appliedLive, "timezone")
+			} else {
+				liveWarnings = append(liveWarnings, fmt.Sprintf("timezone live-apply failed: %v %s", err, strings.TrimSpace(stderr)))
+			}
+		}
+		if resChanged {
+			if err := applyLiveResolution(d.paths, name, vm.Display.Width, vm.Display.Height); err == nil {
+				appliedLive = append(appliedLive, fmt.Sprintf("resolution:%dx%d", vm.Display.Width, vm.Display.Height))
+			} else {
+				liveWarnings = append(liveWarnings, err.Error())
+			}
+		}
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"ok":            true,
+		"vm":            vm,
+		"applied_live":  appliedLive,
+		"live_warnings": liveWarnings,
+	})
+}
+
+func applyLiveResolution(p config.Paths, name string, w, h int) error {
+	// 先尝试匹配已有 xrandr 模式，不存在则用 cvt 生成并添加到 VNC-0 实时切换
+	cmd := fmt.Sprintf(`set -e
+export DISPLAY=:1
+MODE="%dx%d"
+if xrandr | grep -q " ${MODE} "; then
+  xrandr --output VNC-0 --mode "$MODE"
+else
+  command -v cvt >/dev/null 2>&1 || { echo "cvt not installed (install xcvt)" >&2; exit 1; }
+  MODELINE=$(cvt %d %d 60 | awk '/Modeline/{$1=""; sub(/^ /,""); gsub(/"/,""); print}')
+  MNAME=$(printf '%%s\n' "$MODELINE" | awk '{print $1}')
+  xrandr --newmode $MODELINE 2>/dev/null || true
+  xrandr --addmode VNC-0 "$MNAME" 2>/dev/null || true
+  xrandr --output VNC-0 --mode "$MNAME"
+fi`, w, h, w, h)
+	_, stderr, code, err := qemu.ExecSSH(p, name, cmd, 12*time.Second)
+	if err != nil || code != 0 {
+		return fmt.Errorf("xrandr failed (code=%d): %v %s", code, err, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+func (d *Daemon) handleOptimizeDesktop(w http.ResponseWriter, r *http.Request, name string) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+		return
+	}
+	vm, err := config.LoadVMConfig(d.paths, name)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	if !qemu.IsRunning(d.paths, name) {
+		writeErr(w, 400, fmt.Errorf("vm %q is not running", name))
+		return
+	}
+	script := `set -e
+export DISPLAY=:1
+# 1) 关闭 XFCE 窗口透明/阴影合成特效（软渲染下拖动窗口提速明显）
+xfconf-query -c xfwm4 -p /general/use_compositing -s false 2>/dev/null || true
+xfconf-query -c xfwm4 -p /general/show_frame_shadow -s false 2>/dev/null || true
+xfconf-query -c xfwm4 -p /general/show_popup_shadow -s false 2>/dev/null || true
+xfconf-query -c xfwm4 -p /general/box_move -s true 2>/dev/null || true
+
+# 2) 为 Firefox 写入面向 VNC 的流畅配置（关平滑滚动与动画、减少无谓全屏重绘）
+sudo mkdir -p /etc/firefox
+sudo tee /etc/firefox/syspref.js >/dev/null <<'EOF'
+pref("general.smoothScroll", false);
+pref("toolkit.cosmeticAnimations.enabled", false);
+pref("ui.prefersReducedMotion", 1);
+pref("gfx.webrender.software", true);
+pref("layers.acceleration.disabled", true);
+pref("browser.tabs.animate", false);
+pref("browser.download.animateNotifications", false);
+EOF
+
+for prof in /home/*/.mozilla/firefox/*.default* /home/*/.mozilla/firefox/*; do
+  if [ -d "$prof" ] && [ -f "$prof/prefs.js" ]; then
+    cat <<'EOF' > "$prof/user.js"
+user_pref("general.smoothScroll", false);
+user_pref("toolkit.cosmeticAnimations.enabled", false);
+user_pref("ui.prefersReducedMotion", 1);
+user_pref("gfx.webrender.software", true);
+user_pref("layers.acceleration.disabled", true);
+user_pref("browser.tabs.animate", false);
+EOF
+  fi
+done
+echo "DESKTOP_OPTIMIZED_OK"
+`
+	out, stderr, code, err := qemu.ExecSSH(d.paths, name, script, 20*time.Second)
+	if err != nil || code != 0 {
+		writeErr(w, 500, fmt.Errorf("optimize failed (code=%d): %v %s", code, err, stderr))
+		return
+	}
+	vm.Display.PerformanceMode = true
+	_ = config.SaveVMConfig(d.paths, vm)
+	writeJSON(w, 200, map[string]any{"ok": true, "output": strings.TrimSpace(out), "vm": vm})
 }
 
 func (d *Daemon) handleVMProxy(w http.ResponseWriter, r *http.Request, name string, rest []string) {
@@ -785,6 +1213,16 @@ func (d *Daemon) handleVMProxy(w http.ResponseWriter, r *http.Request, name stri
 		if err != nil {
 			writeErr(w, 500, err)
 			return
+		}
+		if req.ProfileName != "" {
+			prof, ok := gcfg.ProxyProfiles[req.ProfileName]
+			if !ok {
+				writeErr(w, 400, fmt.Errorf("代理线路 %q 不存在", req.ProfileName))
+				return
+			}
+			req.Mode = prof.Mode
+			req.RelayNode = prof.RelayNode
+			req.ExitNode = prof.ExitNode
 		}
 		if req.Mode == "direct" || req.Mode == "relay" {
 			if _, ok := gcfg.ProxyNodes[req.ExitNode]; !ok {
@@ -873,4 +1311,21 @@ func errStr(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func isSafeTimezone(tz string) bool {
+	if tz == "" || len(tz) > 64 || strings.Contains(tz, "..") {
+		return false
+	}
+	first := tz[0]
+	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) {
+		return false
+	}
+	for _, r := range tz {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '/' || r == '_' || r == '-' || r == '+'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

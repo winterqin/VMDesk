@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,32 +36,57 @@ type Runner struct {
 
 // StartRunner 根据 VM 的双层代理策略启动一个独立的 sing-box 实例（或直连系统模式）。
 func StartRunner(p config.Paths, vm *config.VMConfig, gcfg *config.GlobalConfig) (*Runner, error) {
+	mode := vm.Proxy.Mode
+	relayName := vm.Proxy.RelayNode
+	exitName := vm.Proxy.ExitNode
+	if vm.Proxy.ProfileName != "" {
+		if gcfg == nil {
+			return nil, fmt.Errorf("global proxy config is nil")
+		}
+		prof, ok := gcfg.ProxyProfiles[vm.Proxy.ProfileName]
+		if !ok {
+			return nil, fmt.Errorf("proxy profile %q not found", vm.Proxy.ProfileName)
+		}
+		if prof.Mode != "direct" && prof.Mode != "relay" {
+			return nil, fmt.Errorf("proxy profile %q has invalid mode %q", vm.Proxy.ProfileName, prof.Mode)
+		}
+		mode = prof.Mode
+		relayName = prof.RelayNode
+		exitName = prof.ExitNode
+	}
+
 	r := &Runner{
 		vmName:     vm.Name,
-		mode:       vm.Proxy.Mode,
+		mode:       mode,
 		killSwitch: vm.Proxy.KillSwitch,
-		relayName:  vm.Proxy.RelayNode,
-		exitName:   vm.Proxy.ExitNode,
+		relayName:  relayName,
+		exitName:   exitName,
 	}
 	if r.mode == "" || r.mode == "system" {
 		r.mode = "system"
 		return r, nil
+	}
+	if r.mode != "direct" && r.mode != "relay" {
+		return nil, fmt.Errorf("unsupported proxy mode %q", r.mode)
+	}
+	if gcfg == nil {
+		return nil, fmt.Errorf("global proxy config is nil")
 	}
 
 	if _, err := os.Stat(p.SingBoxBin()); err != nil {
 		return nil, fmt.Errorf("sing-box binary not found at %s", p.SingBoxBin())
 	}
 
-	exitNode, ok := gcfg.ProxyNodes[vm.Proxy.ExitNode]
+	exitNode, ok := gcfg.ProxyNodes[exitName]
 	if !ok {
-		return nil, fmt.Errorf("exit proxy node %q not found", vm.Proxy.ExitNode)
+		return nil, fmt.Errorf("exit proxy node %q not found", exitName)
 	}
 
 	var outbounds []map[string]any
 	if r.mode == "relay" {
-		relayNode, ok := gcfg.ProxyNodes[vm.Proxy.RelayNode]
+		relayNode, ok := gcfg.ProxyNodes[relayName]
 		if !ok {
-			return nil, fmt.Errorf("relay proxy node %q not found", vm.Proxy.RelayNode)
+			return nil, fmt.Errorf("relay proxy node %q not found", relayName)
 		}
 		relayOut, err := buildSingBoxOutbound(relayNode, "relay", "")
 		if err != nil {
@@ -427,4 +453,118 @@ func buildSingBoxOutbound(n config.ProxyNode, tag, detour string) (map[string]an
 		}
 	}
 	return out, nil
+}
+
+// TestProfile 启动临时 sing-box 实例真实跑通整条代理链路（单出口 或 中转→出口），
+// 测量真实端到端 HTTPS 延迟并获取出口 IP、国家/城市、ISP 与归属时区。
+func TestProfile(p config.Paths, prof config.ProxyProfile, gcfg *config.GlobalConfig) config.ProxyTestResult {
+	res := config.ProxyTestResult{
+		TestedAt: config.NowRFC3339(),
+	}
+	if prof.Mode != "direct" && prof.Mode != "relay" {
+		res.Error = fmt.Sprintf("invalid proxy profile mode %q (expected direct or relay)", prof.Mode)
+		return res
+	}
+	safeName := sanitizeProbeName(prof.Name)
+	tmpVM := &config.VMConfig{
+		Name: fmt.Sprintf("_probe_%s_%d", safeName, time.Now().UnixNano()),
+		Proxy: config.VMProxyConfig{
+			Mode:       prof.Mode,
+			RelayNode:  prof.RelayNode,
+			ExitNode:   prof.ExitNode,
+			KillSwitch: true,
+		},
+	}
+	defer os.RemoveAll(p.VMDir(tmpVM.Name))
+
+	runner, err := StartRunner(p, tmpVM, gcfg)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	defer runner.Close()
+
+	client := &http.Client{
+		Timeout: 14 * time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return runner.DialTCP(ctx, addr)
+			},
+		},
+	}
+
+	endpoints := []string{
+		"https://ipinfo.io/json",
+		"http://ip-api.com/json",
+	}
+	var lastErr error
+	for _, ep := range endpoints {
+		start := time.Now()
+		resp, err := client.Get(ep)
+		elapsed := time.Since(start).Milliseconds()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+		_ = resp.Body.Close()
+		if rerr != nil {
+			lastErr = fmt.Errorf("read %s: %w", ep, rerr)
+			continue
+		}
+		if resp.StatusCode != 200 {
+			lastErr = fmt.Errorf("http %d from %s", resp.StatusCode, ep)
+			continue
+		}
+		var info map[string]any
+		if json.Unmarshal(body, &info) == nil {
+			str := func(keys ...string) string {
+				for _, k := range keys {
+					if v, ok := info[k].(string); ok && v != "" {
+						return v
+					}
+				}
+				return ""
+			}
+			if status, ok := info["status"].(string); ok && status == "fail" {
+				lastErr = fmt.Errorf("probe API failed at %s: %s", ep, str("message"))
+				continue
+			}
+			ip := str("ip", "query")
+			if ip == "" {
+				lastErr = fmt.Errorf("probe response missing egress IP from %s", ep)
+				continue
+			}
+			res.OK = true
+			res.LatencyMs = elapsed
+			res.IP = ip
+			res.Country = str("country", "countryCode")
+			res.City = str("city", "regionName", "region")
+			res.Org = str("org", "isp", "as")
+			res.Timezone = str("timezone")
+			return res
+		}
+		lastErr = fmt.Errorf("invalid JSON response from %s", ep)
+	}
+	if lastErr != nil {
+		res.Error = lastErr.Error()
+	} else {
+		res.Error = "proxy chain test failed"
+	}
+	return res
+}
+
+func sanitizeProbeName(name string) string {
+	out := make([]byte, 0, len(name))
+	for i := 0; i < len(name) && len(out) < 32; i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return "profile"
+	}
+	return string(out)
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -203,5 +204,137 @@ func TestSingBoxDualLayerAndKillSwitch(t *testing.T) {
 	_, err = client2.Get(srv.URL)
 	if err == nil {
 		t.Fatalf("expected kill-switch to block request when exit node is down, but got nil error!")
+	}
+}
+
+func TestBuildSingBoxOutboundProtocolsAndDetour(t *testing.T) {
+	cases := []struct {
+		name      string
+		node      config.ProxyNode
+		detour    string
+		wantType  string
+		wantErr   bool
+		checkFunc func(t *testing.T, out map[string]any)
+	}{
+		{
+			name:     "socks5 with detour and extra protection",
+			node:     config.ProxyNode{Type: "socks5", Server: "1.2.3.4", Port: 1080, Username: "u", Password: "p", Extra: map[string]any{"tag": "hijack", "detour": "hijack", "udp_over_tcp": true}},
+			detour:   "relay",
+			wantType: "socks",
+			checkFunc: func(t *testing.T, out map[string]any) {
+				if out["tag"] != "exit" || out["detour"] != "relay" {
+					t.Fatalf("Extra must not override tag/detour: %+v", out)
+				}
+				if out["udp_over_tcp"] != true {
+					t.Fatalf("expected Extra field passthrough, got %+v", out)
+				}
+			},
+		},
+		{
+			name:     "shadowsocks default method",
+			node:     config.ProxyNode{Type: "ss", Server: "1.2.3.4", Port: 8388, Password: "secret"},
+			wantType: "shadowsocks",
+			checkFunc: func(t *testing.T, out map[string]any) {
+				if out["method"] != "aes-256-gcm" {
+					t.Fatalf("expected default aes-256-gcm, got %v", out["method"])
+				}
+			},
+		},
+		{
+			name:     "vless with TLS and SNI",
+			node:     config.ProxyNode{Type: "vless", Server: "example.com", Port: 443, UUID: "11111111-1111-1111-1111-111111111111", TLS: true, SNI: "sni.example.com"},
+			wantType: "vless",
+			checkFunc: func(t *testing.T, out map[string]any) {
+				tlsObj, ok := out["tls"].(map[string]any)
+				if !ok || tlsObj["enabled"] != true || tlsObj["server_name"] != "sni.example.com" {
+					t.Fatalf("unexpected tls object: %+v", out["tls"])
+				}
+			},
+		},
+		{
+			name:     "trojan always enables tls",
+			node:     config.ProxyNode{Type: "trojan", Server: "example.com", Port: 443, Password: "pw", SNI: "t.example.com"},
+			wantType: "trojan",
+			checkFunc: func(t *testing.T, out map[string]any) {
+				tlsObj, ok := out["tls"].(map[string]any)
+				if !ok || tlsObj["enabled"] != true || tlsObj["server_name"] != "t.example.com" {
+					t.Fatalf("expected trojan tls enabled with SNI, got %+v", out["tls"])
+				}
+			},
+		},
+		{
+			name:     "hysteria2",
+			node:     config.ProxyNode{Type: "hysteria2", Server: "example.com", Port: 443, Password: "pw"},
+			wantType: "hysteria2",
+		},
+		{
+			name:     "direct",
+			node:     config.ProxyNode{Type: "direct"},
+			wantType: "direct",
+		},
+		{
+			name:    "unsupported protocol",
+			node:    config.ProxyNode{Type: "wireguard", Server: "1.2.3.4", Port: 51820},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := buildSingBoxOutbound(tc.node, "exit", tc.detour)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if out["type"] != tc.wantType {
+				t.Fatalf("type=%v, want %v", out["type"], tc.wantType)
+			}
+			if tc.checkFunc != nil {
+				tc.checkFunc(t, out)
+			}
+		})
+	}
+}
+
+func TestStartRunnerSystemModeAndNilConfigGuard(t *testing.T) {
+	p := config.NewPaths(t.TempDir())
+	r, err := StartRunner(p, &config.VMConfig{Name: "vm1", Proxy: config.VMProxyConfig{Mode: "system"}}, nil)
+	if err != nil {
+		t.Fatalf("system mode StartRunner failed: %v", err)
+	}
+	defer r.Close()
+	if r.Mode() != "system" {
+		t.Fatalf("expected system mode, got %s", r.Mode())
+	}
+
+	// Non-system mode with nil global config must hit the explicit nil gcfg guard (before checking sing-box binary)
+	_, err = StartRunner(p, &config.VMConfig{Name: "vm1", Proxy: config.VMProxyConfig{Mode: "direct", ExitNode: "e1"}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "global proxy config") {
+		t.Fatalf("expected nil global proxy config error, got: %v", err)
+	}
+
+	// Profile referencing invalid mode="system" must fail closed instead of routing direct
+	badGcfg := &config.GlobalConfig{
+		ProxyProfiles: map[string]config.ProxyProfile{
+			"bad": {Name: "bad", Mode: "system"},
+		},
+	}
+	if _, err := StartRunner(p, &config.VMConfig{Name: "vm1", Proxy: config.VMProxyConfig{ProfileName: "bad"}}, badGcfg); err == nil {
+		t.Fatalf("expected error for profile with mode=system")
+	}
+
+	// TestProfile rejects invalid mode before launching sing-box
+	if res := TestProfile(p, config.ProxyProfile{Name: "bad", Mode: "system"}, badGcfg); res.OK || res.Error == "" {
+		t.Fatalf("expected TestProfile to reject mode=system, got %+v", res)
+	}
+
+	// Sanitize probe name prevents path traversal
+	if got := sanitizeProbeName("../bad/profile?name"); got != "badprofilename" {
+		t.Fatalf("unexpected sanitized probe name: %q", got)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"vmdesk/internal/doctor"
 	"vmdesk/internal/image"
 	"vmdesk/internal/netgw"
+	"vmdesk/internal/proxy"
 	"vmdesk/internal/qemu"
 )
 
@@ -124,7 +125,8 @@ func printHelp() {
   vmdesk mount list|add|remove <name> ...
   vmdesk clipboard set <name> --mode off|host-to-guest|bidirectional
   vmdesk proxy node add|list|remove ...
-  vmdesk proxy set <name> --mode system|direct|relay [--exit <node>] [--relay <node>] [--kill-switch=true]
+  vmdesk proxy profile add|list|remove|test <name> ...
+  vmdesk proxy set <name> [--profile <profile>] [--mode system|direct|relay] [--exit <node>] [--relay <node>] [--kill-switch=true]
   vmdesk proxy status <name>
   vmdesk daemon [--addr 127.0.0.1:17890]
 `)
@@ -656,17 +658,20 @@ func (c cliContext) cmdClipboard(args []string) error {
 
 func (c cliContext) cmdProxy(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: vmdesk proxy node|set|status ...")
+		return fmt.Errorf("usage: vmdesk proxy node|profile|set|status|test ...")
 	}
 	switch args[0] {
 	case "node":
 		return c.cmdProxyNode(args[1:])
+	case "profile":
+		return c.cmdProxyProfile(args[1:])
 	case "set":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: vmdesk proxy set <vm> --mode system|direct|relay [--exit <node>] [--relay <node>] [--kill-switch=true]")
+			return fmt.Errorf("usage: vmdesk proxy set <vm> [--profile <name>] [--mode system|direct|relay] [--exit <node>] [--relay <node>] [--kill-switch=true]")
 		}
 		name := args[1]
 		fs := flag.NewFlagSet("proxy set", flag.ContinueOnError)
+		profileName := fs.String("profile", "", "use a configured proxy profile name")
 		mode := fs.String("mode", "direct", "system|direct|relay")
 		exitNode := fs.String("exit", "", "exit proxy node name")
 		relayNode := fs.String("relay", "", "relay proxy node name")
@@ -677,6 +682,15 @@ func (c cliContext) cmdProxy(args []string) error {
 		gcfg, err := config.LoadGlobalConfig(c.paths)
 		if err != nil {
 			return err
+		}
+		if *profileName != "" {
+			prof, ok := gcfg.ProxyProfiles[*profileName]
+			if !ok {
+				return fmt.Errorf("proxy profile %q not found", *profileName)
+			}
+			*mode = prof.Mode
+			*relayNode = prof.RelayNode
+			*exitNode = prof.ExitNode
 		}
 		if *mode == "direct" || *mode == "relay" {
 			if _, ok := gcfg.ProxyNodes[*exitNode]; !ok {
@@ -692,6 +706,7 @@ func (c cliContext) cmdProxy(args []string) error {
 		if err != nil {
 			return err
 		}
+		vm.Proxy.ProfileName = *profileName
 		vm.Proxy.Mode = *mode
 		vm.Proxy.ExitNode = *exitNode
 		vm.Proxy.RelayNode = *relayNode
@@ -855,6 +870,128 @@ func (c cliContext) cmdProxyNode(args []string) error {
 
 	default:
 		return fmt.Errorf("unknown proxy node subcommand %q", args[0])
+	}
+}
+
+func (c cliContext) cmdProxyProfile(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: vmdesk proxy profile list|add|remove|test ...")
+	}
+	gcfg, err := config.LoadGlobalConfig(c.paths)
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "list":
+		if c.jsonMode {
+			return c.printJSON(map[string]any{"ok": true, "profiles": gcfg.ProxyProfiles})
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "NAME\tMODE\tCHAIN\tLAST_TEST")
+		for _, prof := range gcfg.ProxyProfiles {
+			chain := prof.ExitNode
+			if prof.Mode == "relay" {
+				chain = prof.RelayNode + " -> " + prof.ExitNode
+			}
+			lt := "-"
+			if prof.LastTest != nil {
+				if prof.LastTest.OK {
+					lt = fmt.Sprintf("%dms (%s %s)", prof.LastTest.LatencyMs, prof.LastTest.IP, prof.LastTest.Country)
+				} else {
+					lt = "FAIL: " + prof.LastTest.Error
+				}
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", prof.Name, prof.Mode, chain, lt)
+		}
+		return tw.Flush()
+
+	case "add":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: vmdesk proxy profile add <name> --exit <exit-node> [--relay <relay-node>] [--region US] [--note ...]")
+		}
+		name := strings.TrimSpace(args[1])
+		if err := config.ValidateProxyProfileName(name); err != nil {
+			return err
+		}
+		fs := flag.NewFlagSet("proxy profile add", flag.ContinueOnError)
+		exitNode := fs.String("exit", "", "exit node name")
+		relayNode := fs.String("relay", "", "optional relay node name")
+		region := fs.String("region", "", "region label")
+		note := fs.String("note", "", "note")
+		if err := fs.Parse(args[2:]); err != nil {
+			return err
+		}
+		if *exitNode == "" {
+			return fmt.Errorf("--exit is required")
+		}
+		if _, ok := gcfg.ProxyNodes[*exitNode]; !ok {
+			return fmt.Errorf("exit node %q not found", *exitNode)
+		}
+		mode := "direct"
+		if *relayNode != "" {
+			if _, ok := gcfg.ProxyNodes[*relayNode]; !ok {
+				return fmt.Errorf("relay node %q not found", *relayNode)
+			}
+			mode = "relay"
+		}
+		prof := config.ProxyProfile{
+			Name:      name,
+			Mode:      mode,
+			RelayNode: *relayNode,
+			ExitNode:  *exitNode,
+			Region:    *region,
+			Note:      *note,
+			CreatedAt: config.NowRFC3339(),
+		}
+		gcfg.ProxyProfiles[name] = prof
+		if err := config.SaveGlobalConfig(c.paths, gcfg); err != nil {
+			return err
+		}
+		if c.jsonMode {
+			return c.printJSON(map[string]any{"ok": true, "profile": prof})
+		}
+		fmt.Printf("Saved proxy profile %q (%s)\n", prof.Name, prof.Mode)
+		return nil
+
+	case "remove":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: vmdesk proxy profile remove <name>")
+		}
+		delete(gcfg.ProxyProfiles, args[1])
+		if err := config.SaveGlobalConfig(c.paths, gcfg); err != nil {
+			return err
+		}
+		if c.jsonMode {
+			return c.printJSON(map[string]any{"ok": true, "removed": args[1]})
+		}
+		fmt.Printf("Removed proxy profile %q\n", args[1])
+		return nil
+
+	case "test":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: vmdesk proxy profile test <name>")
+		}
+		prof, ok := gcfg.ProxyProfiles[args[1]]
+		if !ok {
+			return fmt.Errorf("proxy profile %q not found", args[1])
+		}
+		res := proxy.TestProfile(c.paths, prof, gcfg)
+		prof.LastTest = &res
+		gcfg.ProxyProfiles[prof.Name] = prof
+		_ = config.SaveGlobalConfig(c.paths, gcfg)
+		if c.jsonMode {
+			return c.printJSON(map[string]any{"ok": res.OK, "profile": prof.Name, "result": res})
+		}
+		if res.OK {
+			fmt.Printf("[OK] %s: %d ms | IP=%s | %s %s | %s | TZ=%s\n",
+				prof.Name, res.LatencyMs, res.IP, res.Country, res.City, res.Org, res.Timezone)
+		} else {
+			return fmt.Errorf("profile %q test failed: %s", prof.Name, res.Error)
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("unknown proxy profile subcommand %q", args[0])
 	}
 }
 
