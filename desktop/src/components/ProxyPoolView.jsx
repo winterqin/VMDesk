@@ -88,6 +88,7 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
   const [profForm, setProfForm] = useState(EMPTY_PROFILE);
   const [showProfForm, setShowProfForm] = useState(false);
   const [testingMap, setTestingMap] = useState({});
+  const [testingAll, setTestingAll] = useState(false);
 
   const nodeList = Object.values(nodes || {}).sort((a, b) => a.name.localeCompare(b.name));
   const profileList = Object.values(profiles || {}).sort((a, b) => a.name.localeCompare(b.name));
@@ -97,13 +98,14 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
 
   const filteredNodes = nodeList.filter((n) => {
     if (nodeFilter === 'all') return true;
-    return (n.role || 'any') === nodeFilter;
+    const role = n.role || 'any';
+    return role === nodeFilter || role === 'any';
   });
 
   function handleQuickParse() {
     const parsed = parseProxyURL(quickUrl);
     if (!parsed) {
-      notify('未能识别链接格式，示例：socks5://user:pass@1.2.3.4:1080#id-exit');
+      notify('未能识别链接格式，示例：socks5://user:pass@1.2.3.4:1080#exit-a');
       return;
     }
     setNodeForm((prev) => ({ ...prev, ...parsed }));
@@ -165,8 +167,14 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
   }
 
   async function handleTestAllProfiles() {
-    for (const p of profileList) {
-      handleTestProfile(p.name);
+    if (testingAll) return;
+    setTestingAll(true);
+    try {
+      for (const p of profileList) {
+        await handleTestProfile(p.name);
+      }
+    } finally {
+      setTestingAll(false);
     }
   }
 
@@ -182,8 +190,8 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             {profileList.length > 0 && (
-              <button className="btn" onClick={handleTestAllProfiles}>
-                <Activity size={14} /> 全部链路测速
+              <button className="btn" disabled={testingAll} onClick={handleTestAllProfiles}>
+                <Activity size={14} /> {testingAll ? '批量测速中...' : '全部链路测速'}
               </button>
             )}
             <button
@@ -224,7 +232,7 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
                   <label>代理名称</label>
                   <input
                     className="input"
-                    placeholder="例如 美国美东-双层 / id-dual"
+                    placeholder="例如 route-a / route-us-dual"
                     value={profForm.name}
                     onChange={(e) => setProfForm({ ...profForm, name: e.target.value })}
                     required
@@ -245,7 +253,7 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
                   <label>地区标签（可选）</label>
                   <input
                     className="input"
-                    placeholder="如 US / ID"
+                    placeholder="如 US / EU / SG"
                     value={profForm.region}
                     onChange={(e) => setProfForm({ ...profForm, region: e.target.value })}
                   />
@@ -294,7 +302,7 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
                 <label>备注（可选）</label>
                 <input
                   className="input"
-                  placeholder="例如：美东 Comcast 家宽，适合 Claude / 美区账号"
+                  placeholder="例如：双跳测试线路 / 跨区域验证环境"
                   value={profForm.note}
                   onChange={(e) => setProfForm({ ...profForm, note: e.target.value })}
                 />
@@ -355,7 +363,8 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
                         <button
                           className="btn btn-sm"
                           onClick={() => {
-                            setProfForm({ ...EMPTY_PROFILE, ...prof });
+                            const { last_test: _ignored, ...editable } = prof;
+                            setProfForm({ ...EMPTY_PROFILE, ...editable });
                             setShowProfForm(true);
                           }}
                         >
@@ -364,9 +373,13 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
                         <button
                           className="btn btn-danger btn-sm"
                           onClick={async () => {
-                            await api.removeProxyProfile(prof.name);
-                            await onRefresh();
-                            notify(`已删除代理线路 ${prof.name}`);
+                            try {
+                              await api.removeProxyProfile(prof.name);
+                              await onRefresh();
+                              notify(`已删除代理线路 ${prof.name}`);
+                            } catch (err) {
+                              notify(`删除代理线路失败: ${err.message}`);
+                            }
                           }}
                         >
                           <Trash2 size={12} />
@@ -459,7 +472,7 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
           <div style={{ display: 'flex', gap: 8 }}>
             <input
               className="input mono"
-              placeholder="快捷导入节点：粘贴 socks5://user:pass@1.2.3.4:1080#id-exit 或 http://..."
+              placeholder="快捷导入节点：粘贴 socks5://user:pass@1.2.3.4:1080#exit-a 或 http://..."
               value={quickUrl}
               onChange={(e) => setQuickUrl(e.target.value)}
             />
@@ -478,7 +491,7 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
                   <label>节点名称</label>
                   <input
                     className="input"
-                    placeholder="如 us-relay / us-exit"
+                    placeholder="如 relay-gw / exit-a"
                     value={nodeForm.name}
                     onChange={(e) => setNodeForm({ ...nodeForm, name: e.target.value })}
                     required
@@ -530,7 +543,7 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
                   <label>地区标签</label>
                   <input
                     className="input"
-                    placeholder="US / ID / HK"
+                    placeholder="US / EU / SG"
                     value={nodeForm.region}
                     onChange={(e) => setNodeForm({ ...nodeForm, region: e.target.value })}
                   />
@@ -600,9 +613,13 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
                     <button
                       className="btn btn-danger btn-sm"
                       onClick={async () => {
-                        await api.removeProxyNode(n.name);
-                        await onRefresh();
-                        notify(`已删除底层节点 ${n.name}`);
+                        try {
+                          await api.removeProxyNode(n.name);
+                          await onRefresh();
+                          notify(`已删除底层节点 ${n.name}`);
+                        } catch (err) {
+                          notify(`删除节点失败: ${err.message}`);
+                        }
                       }}
                     >
                       <Trash2 size={12} />

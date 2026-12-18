@@ -31,7 +31,7 @@ import WorkspaceDrawer from './components/WorkspaceDrawer.jsx';
 export default function App() {
   const [navSection, setNavSection] = useState('vms'); // vms | proxies | images | doctor
   const [treeOpen, setTreeOpen] = useState(true);
-  const [drawerMode, setDrawerMode] = useState(null); // null | proxy | share | settings
+  const [drawerMode, setDrawerMode] = useState(null); // null | proxy | display | share | settings
 
   const [doctor, setDoctor] = useState(null);
   const [images, setImages] = useState([]);
@@ -282,7 +282,7 @@ export default function App() {
 
   function proxyLabelOf(vm) {
     const p = vm?.config?.proxy || {};
-    if (p.profile_name) return p.profile_name;
+    if (p.mode !== 'system' && p.profile_name) return p.profile_name;
     if (p.mode === 'relay') return `${p.relay_node || '?'} → ${p.exit_node || '?'}`;
     if (p.mode === 'direct') return `出口: ${p.exit_node || '?'}`;
     return '系统直连';

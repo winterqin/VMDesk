@@ -39,12 +39,20 @@ func StartRunner(p config.Paths, vm *config.VMConfig, gcfg *config.GlobalConfig)
 	mode := vm.Proxy.Mode
 	relayName := vm.Proxy.RelayNode
 	exitName := vm.Proxy.ExitNode
-	if vm.Proxy.ProfileName != "" && gcfg != nil {
-		if prof, ok := gcfg.ProxyProfiles[vm.Proxy.ProfileName]; ok {
-			mode = prof.Mode
-			relayName = prof.RelayNode
-			exitName = prof.ExitNode
+	if vm.Proxy.ProfileName != "" {
+		if gcfg == nil {
+			return nil, fmt.Errorf("global proxy config is nil")
 		}
+		prof, ok := gcfg.ProxyProfiles[vm.Proxy.ProfileName]
+		if !ok {
+			return nil, fmt.Errorf("proxy profile %q not found", vm.Proxy.ProfileName)
+		}
+		if prof.Mode != "direct" && prof.Mode != "relay" {
+			return nil, fmt.Errorf("proxy profile %q has invalid mode %q", vm.Proxy.ProfileName, prof.Mode)
+		}
+		mode = prof.Mode
+		relayName = prof.RelayNode
+		exitName = prof.ExitNode
 	}
 
 	r := &Runner{
@@ -58,13 +66,15 @@ func StartRunner(p config.Paths, vm *config.VMConfig, gcfg *config.GlobalConfig)
 		r.mode = "system"
 		return r, nil
 	}
+	if r.mode != "direct" && r.mode != "relay" {
+		return nil, fmt.Errorf("unsupported proxy mode %q", r.mode)
+	}
+	if gcfg == nil {
+		return nil, fmt.Errorf("global proxy config is nil")
+	}
 
 	if _, err := os.Stat(p.SingBoxBin()); err != nil {
 		return nil, fmt.Errorf("sing-box binary not found at %s", p.SingBoxBin())
-	}
-
-	if gcfg == nil {
-		return nil, fmt.Errorf("global proxy config is nil")
 	}
 
 	exitNode, ok := gcfg.ProxyNodes[exitName]
@@ -451,6 +461,10 @@ func TestProfile(p config.Paths, prof config.ProxyProfile, gcfg *config.GlobalCo
 	res := config.ProxyTestResult{
 		TestedAt: config.NowRFC3339(),
 	}
+	if prof.Mode != "direct" && prof.Mode != "relay" {
+		res.Error = fmt.Sprintf("invalid proxy profile mode %q (expected direct or relay)", prof.Mode)
+		return res
+	}
 	safeName := sanitizeProbeName(prof.Name)
 	tmpVM := &config.VMConfig{
 		Name: fmt.Sprintf("_probe_%s_%d", safeName, time.Now().UnixNano()),
@@ -495,7 +509,11 @@ func TestProfile(p config.Paths, prof config.ProxyProfile, gcfg *config.GlobalCo
 		}
 		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
 		_ = resp.Body.Close()
-		if rerr != nil || resp.StatusCode != 200 {
+		if rerr != nil {
+			lastErr = fmt.Errorf("read %s: %w", ep, rerr)
+			continue
+		}
+		if resp.StatusCode != 200 {
 			lastErr = fmt.Errorf("http %d from %s", resp.StatusCode, ep)
 			continue
 		}
@@ -509,15 +527,25 @@ func TestProfile(p config.Paths, prof config.ProxyProfile, gcfg *config.GlobalCo
 				}
 				return ""
 			}
+			if status, ok := info["status"].(string); ok && status == "fail" {
+				lastErr = fmt.Errorf("probe API failed at %s: %s", ep, str("message"))
+				continue
+			}
+			ip := str("ip", "query")
+			if ip == "" {
+				lastErr = fmt.Errorf("probe response missing egress IP from %s", ep)
+				continue
+			}
 			res.OK = true
 			res.LatencyMs = elapsed
-			res.IP = str("ip", "query")
+			res.IP = ip
 			res.Country = str("country", "countryCode")
 			res.City = str("city", "regionName", "region")
 			res.Org = str("org", "isp", "as")
 			res.Timezone = str("timezone")
 			return res
 		}
+		lastErr = fmt.Errorf("invalid JSON response from %s", ep)
 	}
 	if lastErr != nil {
 		res.Error = lastErr.Error()

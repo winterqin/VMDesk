@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -254,6 +255,12 @@ func TestBuildSingBoxOutboundProtocolsAndDetour(t *testing.T) {
 			name:     "trojan always enables tls",
 			node:     config.ProxyNode{Type: "trojan", Server: "example.com", Port: 443, Password: "pw", SNI: "t.example.com"},
 			wantType: "trojan",
+			checkFunc: func(t *testing.T, out map[string]any) {
+				tlsObj, ok := out["tls"].(map[string]any)
+				if !ok || tlsObj["enabled"] != true || tlsObj["server_name"] != "t.example.com" {
+					t.Fatalf("expected trojan tls enabled with SNI, got %+v", out["tls"])
+				}
+			},
 		},
 		{
 			name:     "hysteria2",
@@ -305,9 +312,25 @@ func TestStartRunnerSystemModeAndNilConfigGuard(t *testing.T) {
 		t.Fatalf("expected system mode, got %s", r.Mode())
 	}
 
-	// Non-system mode with nil global config must return an error, never panic
-	if _, err := StartRunner(p, &config.VMConfig{Name: "vm1", Proxy: config.VMProxyConfig{Mode: "direct", ExitNode: "e1"}}, nil); err == nil {
-		t.Fatalf("expected error for nil gcfg in direct mode")
+	// Non-system mode with nil global config must hit the explicit nil gcfg guard (before checking sing-box binary)
+	_, err = StartRunner(p, &config.VMConfig{Name: "vm1", Proxy: config.VMProxyConfig{Mode: "direct", ExitNode: "e1"}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "global proxy config") {
+		t.Fatalf("expected nil global proxy config error, got: %v", err)
+	}
+
+	// Profile referencing invalid mode="system" must fail closed instead of routing direct
+	badGcfg := &config.GlobalConfig{
+		ProxyProfiles: map[string]config.ProxyProfile{
+			"bad": {Name: "bad", Mode: "system"},
+		},
+	}
+	if _, err := StartRunner(p, &config.VMConfig{Name: "vm1", Proxy: config.VMProxyConfig{ProfileName: "bad"}}, badGcfg); err == nil {
+		t.Fatalf("expected error for profile with mode=system")
+	}
+
+	// TestProfile rejects invalid mode before launching sing-box
+	if res := TestProfile(p, config.ProxyProfile{Name: "bad", Mode: "system"}, badGcfg); res.OK || res.Error == "" {
+		t.Fatalf("expected TestProfile to reject mode=system, got %+v", res)
 	}
 
 	// Sanitize probe name prevents path traversal

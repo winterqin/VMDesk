@@ -195,7 +195,31 @@ func SaveGlobalConfig(p Paths, cfg *GlobalConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p.GlobalConfigFile(), data, 0o600)
+	dst := p.GlobalConfigFile()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), "config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		// Windows fallback if destination exists under older filesystems
+		if werr := os.WriteFile(dst, data, 0o600); werr != nil {
+			_ = os.Remove(tmpPath)
+			return werr
+		}
+		_ = os.Remove(tmpPath)
+	}
+	return nil
 }
 
 // HardwareMask 定义虚拟机硬件特征伪装参数，按 VM 持久化保持一致。
@@ -345,6 +369,21 @@ func ValidateVMName(name string) error {
 		if !ok {
 			return fmt.Errorf("invalid vm name %q: only alphanumeric, '-' and '_' allowed", name)
 		}
+	}
+	return nil
+}
+
+// ValidateProxyProfileName 校验代理线路名称（禁止空值、路径分隔符与 '..'，支持中英文、数字与常见连接符）。
+func ValidateProxyProfileName(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || len(trimmed) > 64 {
+		return fmt.Errorf("invalid proxy profile name %q: must be 1..64 chars", name)
+	}
+	if trimmed != name {
+		return fmt.Errorf("invalid proxy profile name %q: leading/trailing whitespace not allowed", name)
+	}
+	if strings.ContainsAny(name, `/\?#%`) || strings.Contains(name, "..") {
+		return fmt.Errorf("invalid proxy profile name %q: path separators, URL delimiters, and '..' are not allowed", name)
 	}
 	return nil
 }

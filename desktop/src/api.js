@@ -24,6 +24,8 @@ export const api = {
   health: () => req('/api/health'),
   doctor: () => req('/api/doctor'),
   listImages: () => req('/api/images'),
+  pullImage: (alias = 'ubuntu-24.04', force = false) =>
+    req('/api/images/pull', { method: 'POST', body: JSON.stringify({ alias, force }) }),
   listVMs: () => req('/api/vms'),
   getVM: (name) => req(`/api/vms/${encodeURIComponent(name)}`),
   createVM: (payload) => req('/api/vms', { method: 'POST', body: JSON.stringify(payload) }),

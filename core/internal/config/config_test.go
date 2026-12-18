@@ -22,6 +22,21 @@ func TestValidateVMName(t *testing.T) {
 	}
 }
 
+func TestValidateProxyProfileName(t *testing.T) {
+	valid := []string{"route-a", "route_us_01", "美东双跳-A"}
+	for _, name := range valid {
+		if err := ValidateProxyProfileName(name); err != nil {
+			t.Errorf("expected valid profile name %q, got error: %v", name, err)
+		}
+	}
+	invalid := []string{"", "   ", " lead", "../escape", "a/b", "a\\b", "a?b", "a#b", strings.Repeat("a", 65)}
+	for _, name := range invalid {
+		if err := ValidateProxyProfileName(name); err == nil {
+			t.Errorf("expected invalid profile name %q to fail validation", name)
+		}
+	}
+}
+
 func TestGenerateHardwareMask(t *testing.T) {
 	hw := GenerateHardwareMask(true)
 	if !hw.Enabled {

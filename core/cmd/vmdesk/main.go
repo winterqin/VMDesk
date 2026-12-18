@@ -658,7 +658,7 @@ func (c cliContext) cmdClipboard(args []string) error {
 
 func (c cliContext) cmdProxy(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: vmdesk proxy node|set|status ...")
+		return fmt.Errorf("usage: vmdesk proxy node|profile|set|status|test ...")
 	}
 	switch args[0] {
 	case "node":
@@ -909,7 +909,10 @@ func (c cliContext) cmdProxyProfile(args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: vmdesk proxy profile add <name> --exit <exit-node> [--relay <relay-node>] [--region US] [--note ...]")
 		}
-		name := args[1]
+		name := strings.TrimSpace(args[1])
+		if err := config.ValidateProxyProfileName(name); err != nil {
+			return err
+		}
 		fs := flag.NewFlagSet("proxy profile add", flag.ContinueOnError)
 		exitNode := fs.String("exit", "", "exit node name")
 		relayNode := fs.String("relay", "", "optional relay node name")

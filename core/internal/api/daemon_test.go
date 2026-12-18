@@ -85,12 +85,18 @@ func TestDaemonProxyNodesAndProfilesCRUD(t *testing.T) {
 		t.Fatalf("expected 400 for missing exit node, got %d", resp.StatusCode)
 	}
 
-	// 3. Reject path traversal profile name
+	// 3. Reject path traversal profile name & invalid mode="system" fail-open
 	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/profiles", config.ProxyProfile{
 		Name: "../escape", ExitNode: "exit-a",
 	})
 	if resp.StatusCode != 400 {
 		t.Fatalf("expected 400 for path traversal profile name, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/profiles", config.ProxyProfile{
+		Name: "bypass-attempt", Mode: "system", ExitNode: "exit-a",
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for mode=system proxy profile, got %d", resp.StatusCode)
 	}
 
 	// 4. Create dual-hop relay profile (auto-infers mode=relay when RelayNode is set)
@@ -113,6 +119,23 @@ func TestDaemonProxyNodesAndProfilesCRUD(t *testing.T) {
 	profiles := out["profiles"].(map[string]any)
 	if _, ok := profiles["route-a"]; !ok {
 		t.Fatalf("route-a not found in listed profiles: %+v", profiles)
+	}
+
+	// 5.5 Verify editing profile chain clears stale LastTest & invalid extra DELETE path returns 404
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/profiles", config.ProxyProfile{
+		Name: "route-a", Mode: "direct", ExitNode: "exit-a",
+		LastTest: &config.ProxyTestResult{OK: true, LatencyMs: 42, IP: "203.0.113.9"},
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("update profile failed (%d): %+v", resp.StatusCode, out)
+	}
+	updatedProf := out["profile"].(map[string]any)
+	if updatedProf["last_test"] != nil {
+		t.Fatalf("expected LastTest to be cleared when chain changed from relay to direct, got %+v", updatedProf["last_test"])
+	}
+	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/api/proxy/profiles/route-a/extra", nil)
+	if resp.StatusCode != 404 {
+		t.Fatalf("expected 404 for extra segment on DELETE profile, got %d", resp.StatusCode)
 	}
 
 	// 6. Delete profile
@@ -143,7 +166,7 @@ func TestDaemonVMConfigAndProxyProfileBinding(t *testing.T) {
 		t.Fatalf("SaveGlobalConfig: %v", err)
 	}
 
-	// 1. Update display & timezone cleanly
+	// 1. Update display & timezone cleanly and verify persistence in vm.json
 	resp, out := doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
 		"cpus":      4,
 		"memory_mb": 4096,
@@ -159,13 +182,37 @@ func TestDaemonVMConfigAndProxyProfileBinding(t *testing.T) {
 	if resp.StatusCode != 200 || out["ok"] != true {
 		t.Fatalf("update vm config failed (%d): %+v", resp.StatusCode, out)
 	}
+	savedVM, err := config.LoadVMConfig(p, "sandbox-a")
+	if err != nil {
+		t.Fatalf("LoadVMConfig after update: %v", err)
+	}
+	if savedVM.CPUs != 4 || savedVM.MemoryMB != 4096 || savedVM.Timezone != "America/New_York" ||
+		savedVM.Display.ResolutionMode != "fixed" || savedVM.Display.Width != 1600 || savedVM.Display.Height != 900 || savedVM.Display.Quality != "sharp" {
+		t.Fatalf("updated vm config not persisted accurately: %+v", savedVM)
+	}
 
-	// 2. Reject unsafe timezone containing shell metacharacters
-	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
-		"timezone": "UTC; rm -rf /",
+	// 1.5 Partial display update preserves existing width/height
+	resp, out = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
+		"display": map[string]any{
+			"quality": "fast",
+		},
 	})
-	if resp.StatusCode != 400 {
-		t.Fatalf("expected 400 for unsafe timezone, got %d", resp.StatusCode)
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("partial display update failed (%d): %+v", resp.StatusCode, out)
+	}
+	savedVM, _ = config.LoadVMConfig(p, "sandbox-a")
+	if savedVM.Display.Width != 1600 || savedVM.Display.Height != 900 || savedVM.Display.Quality != "fast" {
+		t.Fatalf("partial display update clobbered fields: %+v", savedVM.Display)
+	}
+
+	// 2. Reject unsafe timezone containing shell metacharacters or leading dash option injection
+	for _, badTZ := range []string{"UTC; rm -rf /", "-H", "--help", "/etc/passwd"} {
+		resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
+			"timezone": badTZ,
+		})
+		if resp.StatusCode != 400 {
+			t.Fatalf("expected 400 for unsafe timezone %q, got %d", badTZ, resp.StatusCode)
+		}
 	}
 
 	// 3. Reject out-of-range fixed display resolution

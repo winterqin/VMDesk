@@ -31,13 +31,12 @@ const RES_PRESETS = [
 ];
 
 const TZ_PRESETS = [
-  'Asia/Jakarta',
+  'UTC',
   'America/New_York',
   'America/Los_Angeles',
+  'Europe/London',
   'Asia/Singapore',
   'Asia/Tokyo',
-  'Europe/London',
-  'UTC',
 ];
 
 export default function WorkspaceDrawer({
@@ -51,8 +50,8 @@ export default function WorkspaceDrawer({
   onCloned,
   notify,
 }) {
-  // 代理选择状态（直接选外面配好的代理线路）
-  const [selectedProfile, setSelectedProfile] = useState(''); // '' = 系统直连
+  // 代理选择状态（'' = 系统直连，'__legacy__' = 未匹配线路的旧直连/双跳配置）
+  const [selectedProfile, setSelectedProfile] = useState('');
   const [killSwitch, setKillSwitch] = useState(true);
   const [testingIP, setTestingIP] = useState(false);
   const [ipInfo, setIpInfo] = useState(null);
@@ -79,77 +78,129 @@ export default function WorkspaceDrawer({
   const [templateName, setTemplateName] = useState('ubuntu-24.04-custom');
   const [busy, setBusy] = useState(false);
 
+  // 同步代理选择与 Kill Switch 状态（仅依赖 VM 代理与线路库，不重置未保存的硬件/克隆表单）
   useEffect(() => {
     if (!vm) return;
     const p = vm.config.proxy || {};
-    if (p.mode === 'system') {
+    if (!p.mode || p.mode === 'system') {
       setSelectedProfile('');
-    } else if (p.profile_name) {
+    } else if (p.profile_name && proxyProfiles?.[p.profile_name]) {
       setSelectedProfile(p.profile_name);
     } else {
-      // 兼容旧配置：按 relay/exit 自动反查已配置代理线路
       const matched = Object.values(proxyProfiles || {}).find(
         (prof) => prof.mode === p.mode && prof.exit_node === p.exit_node && (prof.relay_node || '') === (p.relay_node || '')
       );
-      setSelectedProfile(matched?.name || '');
+      setSelectedProfile(matched?.name || '__legacy__');
     }
     setKillSwitch(p.kill_switch !== false);
+  }, [
+    vm?.name,
+    vm?.config?.proxy?.profile_name,
+    vm?.config?.proxy?.mode,
+    vm?.config?.proxy?.exit_node,
+    vm?.config?.proxy?.relay_node,
+    vm?.config?.proxy?.kill_switch,
+    proxyProfiles,
+  ]);
 
+  // 同步显示设置
+  useEffect(() => {
+    if (!vm) return;
     const d = vm.config.display || {};
     setResMode(d.resolution_mode || 'auto');
     setResW(d.width || 1280);
     setResH(d.height || 720);
     setQuality(d.quality || 'balanced');
     setScaleMode(d.scale_mode || 'fit');
+  }, [
+    vm?.name,
+    vm?.config?.display?.resolution_mode,
+    vm?.config?.display?.width,
+    vm?.config?.display?.height,
+    vm?.config?.display?.quality,
+    vm?.config?.display?.scale_mode,
+  ]);
 
+  // 同步硬件/时区设置
+  useEffect(() => {
+    if (!vm) return;
     setCpus(vm.config.cpus || 4);
     setMemoryMB(vm.config.memory_mb || 4096);
     setTimezone(vm.config.timezone || 'UTC');
+  }, [vm?.name, vm?.config?.cpus, vm?.config?.memory_mb, vm?.config?.timezone]);
 
+  // 切换 VM 时重置克隆名与出口检测结果
+  useEffect(() => {
+    if (!vm) return;
     setCloneName(`${vm.name}-copy`);
     setIpInfo(null);
     setIpRawError('');
-  }, [vm?.name, vm?.config?.proxy?.profile_name, vm?.config?.proxy?.mode]);
+  }, [vm?.name]);
 
   if (!vm || !mode) return null;
 
   const profileList = Object.values(proxyProfiles || {}).sort((a, b) => a.name.localeCompare(b.name));
 
-  async function applyProxyProfile(profName) {
-    setSelectedProfile(profName);
-    try {
-      let payload;
-      if (!profName) {
-        payload = {
-          profile_name: '',
-          mode: 'system',
-          relay_node: '',
-          exit_node: '',
-          kill_switch: killSwitch,
-          block_ipv6: vm.config.proxy?.block_ipv6 !== false,
-          remote_dns: true,
-        };
-      } else {
-        const prof = proxyProfiles[profName];
-        payload = {
-          profile_name: profName,
-          mode: prof.mode,
-          relay_node: prof.relay_node || '',
-          exit_node: prof.exit_node,
-          kill_switch: killSwitch,
-          block_ipv6: vm.config.proxy?.block_ipv6 !== false,
-          remote_dns: true,
-        };
+  async function applyProxyProfile(profName, nextKillSwitch = killSwitch) {
+    const prevProfile = selectedProfile;
+    const prevKS = killSwitch;
+    let payload;
+    if (!profName) {
+      payload = {
+        profile_name: '',
+        mode: 'system',
+        relay_node: '',
+        exit_node: '',
+        kill_switch: nextKillSwitch,
+        block_ipv6: vm.config.proxy?.block_ipv6 !== false,
+        remote_dns: true,
+      };
+    } else if (profName === '__legacy__') {
+      const cur = vm.config.proxy || {};
+      payload = {
+        profile_name: '',
+        mode: cur.mode || 'direct',
+        relay_node: cur.relay_node || '',
+        exit_node: cur.exit_node || '',
+        kill_switch: nextKillSwitch,
+        block_ipv6: cur.block_ipv6 !== false,
+        remote_dns: true,
+      };
+    } else {
+      const prof = proxyProfiles?.[profName];
+      if (!prof) {
+        notify(`代理线路「${profName}」不存在或已被删除，请刷新代理池`);
+        return;
       }
+      payload = {
+        profile_name: profName,
+        mode: prof.mode,
+        relay_node: prof.relay_node || '',
+        exit_node: prof.exit_node,
+        kill_switch: nextKillSwitch,
+        block_ipv6: vm.config.proxy?.block_ipv6 !== false,
+        remote_dns: true,
+      };
+    }
+
+    setSelectedProfile(profName);
+    setKillSwitch(nextKillSwitch);
+    try {
       const res = await api.setVMProxy(vm.name, payload);
       await onRefresh();
-      notify(
-        profName
-          ? `已切换至代理线路「${profName}」（断开旧连接 ${res.closed_old_connections || 0} 条）`
-          : '已切换为系统直连'
-      );
+      if (profName === prevProfile && nextKillSwitch !== prevKS) {
+        notify(`Kill Switch 已${nextKillSwitch ? '开启' : '关闭'}`);
+      } else {
+        notify(
+          profName
+            ? `已切换至代理线路「${profName}」（断开旧连接 ${res.closed_old_connections || 0} 条）`
+            : '已切换为系统直连'
+        );
+      }
     } catch (err) {
-      notify(`切换代理失败: ${err.message}`);
+      setSelectedProfile(prevProfile);
+      setKillSwitch(prevKS);
+      notify(`更新代理策略失败: ${err.message}`);
     }
   }
 
@@ -214,13 +265,12 @@ export default function WorkspaceDrawer({
     }
   }
 
-  async function saveHardwareAndTZ(customTZ) {
-    const targetTZ = customTZ || timezone;
+  async function saveHardwareAndTZ() {
     try {
       const res = await api.updateVMConfig(vm.name, {
         cpus: Number(cpus),
         memory_mb: Number(memoryMB),
-        timezone: targetTZ,
+        timezone,
       });
       await onRefresh();
       const note = res.applied_live?.includes('timezone')
@@ -229,6 +279,19 @@ export default function WorkspaceDrawer({
       notify(note);
     } catch (err) {
       notify(`保存失败: ${err.message}`);
+    }
+  }
+
+  async function alignTimezoneOnly(targetTZ) {
+    try {
+      const res = await api.updateVMConfig(vm.name, { timezone: targetTZ });
+      await onRefresh();
+      const note = res.applied_live?.includes('timezone')
+        ? `时区已实时对齐至 ${targetTZ}`
+        : `时区已保存为 ${targetTZ}`;
+      notify(note);
+    } catch (err) {
+      notify(`对齐时区失败: ${err.message}`);
     }
   }
 
@@ -394,12 +457,26 @@ export default function WorkspaceDrawer({
                 )}
               </div>
 
+              {selectedProfile === '__legacy__' && (
+                <div className="list-row" style={{ borderColor: 'var(--accent)', background: '#fffaf0' }}>
+                  <div style={{ fontSize: 12 }}>
+                    <div style={{ fontWeight: 700 }}>自定义代理节点配置（未绑定线路名）</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      {vm.config.proxy?.mode === 'relay'
+                        ? `${vm.config.proxy?.relay_node} → ${vm.config.proxy?.exit_node}`
+                        : `直连出口: ${vm.config.proxy?.exit_node}`}
+                    </div>
+                  </div>
+                  <span className="pill green">当前使用</span>
+                </div>
+              )}
+
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', marginTop: 4 }}>
                 <input
                   type="checkbox"
                   checked={killSwitch}
                   onChange={(e) => {
-                    setKillSwitch(e.target.checked);
+                    applyProxyProfile(selectedProfile, e.target.checked);
                   }}
                 />
                 启用 Kill Switch（代理断线立即阻断，绝不漏宿主机真实 IP）
@@ -435,7 +512,7 @@ export default function WorkspaceDrawer({
                         className="btn btn-primary btn-sm"
                         onClick={() => {
                           setTimezone(ipInfo.tz);
-                          saveHardwareAndTZ(ipInfo.tz);
+                          alignTimezoneOnly(ipInfo.tz);
                         }}
                       >
                         <AlertTriangle size={11} /> 一键对齐 {ipInfo.tz}
