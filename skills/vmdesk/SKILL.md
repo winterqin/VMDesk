@@ -139,7 +139,7 @@ vmdesk vm logs <name> --type serial --tail 120 --json
 - Always append `--json` and inspect `"ok": true` + exit code `0`.
 - Stop a VM cleanly (`vmdesk vm stop <name>`) before `commit-template` or `delete` (use `--force` only with user approval).
 - Never expose `config.json` proxy passwords, UUIDs, or `runtime/ssh/id_ed25519` private keys in logs, chat replies, or commits.
-- When running multiple isolated VMs concurrently, verify each VM's `--tz`, `--proxy`, and mount paths independently to prevent cross-workspace contamination.
+- When running multiple isolated VMs concurrently, verify each VM's `--tz`, proxy routing (`vmdesk proxy status <vm>`), and mount paths independently to prevent cross-workspace contamination.
 
 ## Detailed Reference
 

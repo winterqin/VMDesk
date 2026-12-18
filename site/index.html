@@ -72,7 +72,7 @@
 
         <div class="hero-cmd-bar">
           <span class="cmd-prompt mono">$</span>
-          <code id="heroQuickCmd" class="mono">vmdesk vm create sandbox --image ubuntu-24.04-desktop --json</code>
+          <code id="heroQuickCmd" class="mono">vmdesk vm create sandbox --image ubuntu-24.04 --json</code>
           <button class="cmd-copy-btn" data-copy="heroQuickCmd" type="button" data-i18n="common.copy">复制</button>
         </div>
 
@@ -587,9 +587,9 @@
 vmdesk doctor --json
 vmdesk image pull ubuntu-24.04 --json
 
-<span class="c-cmt" data-i18n="code.cli2"># 2. 基于母盘秒级创建两个独立隔离桌面工作区</span>
-vmdesk vm create sandbox-a --image ubuntu-24.04-desktop --cpus 4 --memory 4096 --tz UTC --json
-vmdesk vm create sandbox-b --image ubuntu-24.04-desktop --cpus 4 --memory 4096 --tz America/New_York --json
+<span class="c-cmt" data-i18n="code.cli2"># 2. 基于母盘秒级创建两个独立隔离工作区（固化桌面母盘后可用 ubuntu-24.04-desktop）</span>
+vmdesk vm create sandbox-a --image ubuntu-24.04 --cpus 4 --memory 4096 --tz UTC --json
+vmdesk vm create sandbox-b --image ubuntu-24.04 --cpus 4 --memory 4096 --tz America/New_York --json
 vmdesk vm start sandbox-a --wait-ssh --json
 
 <span class="c-cmt" data-i18n="code.cli3"># 3. 编排双跳代理线路 Profile、端到端测速并热切生效（含 Kill Switch）</span>

@@ -22,7 +22,7 @@ Allowed anywhere before `--`:
 ```powershell
 vmdesk doctor --json
 vmdesk image list --json
-vmdesk image pull <ubuntu-24.04|ubuntu-22.04> [--force] --json
+vmdesk image pull [--force] <ubuntu-24.04|ubuntu-22.04> --json
 ```
 
 ### VM Lifecycle
@@ -44,8 +44,8 @@ vmdesk vm start <name> [--accel auto|whpx|tcg] [--wait-ssh] [--timeout 180] --js
 vmdesk vm stop <name> [--force] --json
 vmdesk vm delete <name> [--force] --json
 
-# Run commands over built-in Go SSH client (no external ssh.exe / window popups)
-vmdesk vm exec <name> [--timeout 120] -- <command...>
+# Run commands over built-in Go SSH client (place --json before --)
+vmdesk --json vm exec <name> [--timeout 120] -- <command...>
 
 # Inspect serial console or QEMU stderr logs
 vmdesk vm logs <name> [--type serial|qemu] [--tail 80] --json
@@ -156,7 +156,7 @@ Base URL: `http://127.0.0.1:17890` (CORS enabled). All JSON responses include `"
 
 ### WebSocket Display Stream
 
-- `WS /ws/vms/{name}/vnc?target=desktop|vga` — Transparent RFB/VNC <-> WebSocket bridge consumed by `@novnc/novnc`.
+- `WS /ws/vms/{name}/vnc?target=auto|desktop|console` — Transparent RFB/VNC <-> WebSocket bridge consumed by `@novnc/novnc`.
 
 ---
 

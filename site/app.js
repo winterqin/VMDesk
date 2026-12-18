@@ -431,7 +431,7 @@
           qemu_version: 'QEMU emulator version 11.1.0',
           whpx_available: true,
           recommended_accel: 'whpx',
-          sing_box_installed: true,
+          singbox_installed: true,
           images: ['ubuntu-24.04-cloud.img', 'ubuntu-24.04-desktop.qcow2'],
           ready_for_stage1: true,
         },
@@ -501,16 +501,36 @@
     },
   };
 
-  let currentLang = localStorage.getItem('vmdesk-lang') || 'zh';
+  function readStoredLang() {
+    try {
+      return localStorage.getItem('vmdesk-lang') === 'en' ? 'en' : 'zh';
+    } catch (_) {
+      return 'zh';
+    }
+  }
+
+  function writeStoredLang(lang) {
+    try {
+      localStorage.setItem('vmdesk-lang', lang);
+    } catch (_) {}
+  }
+
+  let currentLang = readStoredLang();
   let currentSlide = 0;
   let currentArchMode = 'relay';
   let currentPg = 'doctor';
 
   // Auto-play carousel state
   const SLIDE_MS = 5500;
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   let slideElapsed = 0;
   let lastTick = performance.now();
-  let isPaused = false;
+  let isPaused = prefersReducedMotion;
+  let slideSwapTimer = null;
+  let slideFadeTimer = null;
 
   const langToggle = document.getElementById('langToggle');
   const stageWrapper = document.getElementById('stageWrapper');
@@ -582,17 +602,20 @@
     if (next !== currentSlide) {
       currentSlide = next;
       const slide = SLIDES[currentSlide];
+      if (slideSwapTimer) clearTimeout(slideSwapTimer);
+      if (slideFadeTimer) clearTimeout(slideFadeTimer);
       stageImg.classList.add('is-fading');
-      setTimeout(() => {
+      slideSwapTimer = setTimeout(() => {
         stageImg.src = slide.src;
         stageImg.onload = () => stageImg.classList.remove('is-fading');
-        setTimeout(() => stageImg.classList.remove('is-fading'), 240);
+        slideFadeTimer = setTimeout(() => stageImg.classList.remove('is-fading'), 240);
       }, 100);
     }
     updateSlideTitle();
   }
 
   function tickCarousel(now) {
+    if (prefersReducedMotion) return;
     const dt = Math.min(now - lastTick, 100);
     lastTick = now;
 
@@ -794,12 +817,14 @@
   // Language toggle
   langToggle.addEventListener('click', () => {
     currentLang = currentLang === 'zh' ? 'en' : 'zh';
-    localStorage.setItem('vmdesk-lang', currentLang);
+    writeStoredLang(currentLang);
     applyI18n();
   });
 
   // Init
   renderPlayground('doctor');
   applyI18n();
-  requestAnimationFrame(tickCarousel);
+  if (!prefersReducedMotion) {
+    requestAnimationFrame(tickCarousel);
+  }
 })();

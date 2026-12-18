@@ -135,9 +135,9 @@ vmdesk doctor --json
 # 2. 拉取校验官方 Ubuntu 24.04 母镜像
 vmdesk image pull ubuntu-24.04 --json
 
-# 3. 基于桌面母镜像秒级创建两个独立隔离工作区
-vmdesk vm create sandbox-a --image ubuntu-24.04-desktop --cpus 4 --memory 4096 --tz UTC --region A --json
-vmdesk vm create sandbox-b --image ubuntu-24.04-desktop --cpus 4 --memory 4096 --tz America/New_York --region B --json
+# 3. 基于母镜像秒级创建两个独立隔离工作区（固化桌面母镜像后可改为 --image ubuntu-24.04-desktop）
+vmdesk vm create sandbox-a --image ubuntu-24.04 --cpus 4 --memory 4096 --tz UTC --region A --json
+vmdesk vm create sandbox-b --image ubuntu-24.04 --cpus 4 --memory 4096 --tz America/New_York --region B --json
 
 # 4. 启动工作区并通过内置 Go SSH 执行命令
 vmdesk vm start sandbox-a --wait-ssh --json
@@ -188,7 +188,7 @@ VMDesk 默认采用 `accel=auto`，启动时自动通过 `WinHvPlatform.dll` 探
 
 ## 从源码构建与开发
 
-环境要求：Windows 10/11 x64、Go 1.24+（仓库 `go.mod` 为 1.26）、Node.js 22+、pnpm 10+。
+环境要求：Windows 10/11 x64、Go 1.26+、Node.js 22+、pnpm 10+。
 
 ```powershell
 # 编译 Go 核心引擎（CLI + Daemon）

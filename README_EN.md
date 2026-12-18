@@ -85,9 +85,9 @@ Download from [GitHub Releases](https://github.com/winterqin/VMDesk/releases) (b
 vmdesk doctor --json
 vmdesk image pull ubuntu-24.04 --json
 
-# Create two isolated desktop workspaces from a template
-vmdesk vm create sandbox-a --image ubuntu-24.04-desktop --cpus 4 --memory 4096 --tz UTC --region A --json
-vmdesk vm create sandbox-b --image ubuntu-24.04-desktop --cpus 4 --memory 4096 --tz America/New_York --region B --json
+# Create two isolated workspaces from the base image (or use --image ubuntu-24.04-desktop after commit-template)
+vmdesk vm create sandbox-a --image ubuntu-24.04 --cpus 4 --memory 4096 --tz UTC --region A --json
+vmdesk vm create sandbox-b --image ubuntu-24.04 --cpus 4 --memory 4096 --tz America/New_York --region B --json
 
 # Start and execute commands over built-in Go SSH
 vmdesk vm start sandbox-a --wait-ssh --json
@@ -122,7 +122,7 @@ npx skills add winterqin/VMDesk
 
 ## Build from Source
 
-Requires Windows 10/11 x64, Go 1.24+ (`go.mod` uses 1.26), Node.js 22+, pnpm 10+.
+Requires Windows 10/11 x64, Go 1.26+, Node.js 22+, pnpm 10+.
 
 ```powershell
 cd core
