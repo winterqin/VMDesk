@@ -72,7 +72,6 @@
 ```text
 E:\VMDesk\
 ├── README.md                 # 使用说明与快速开始
-├── AGENTS.md                 # AI Agent 操作规范与 CLI 速查
 ├── docs\
 │   └── DESIGN.md             # 本文档
 ├── bin\
