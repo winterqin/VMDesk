@@ -336,7 +336,9 @@ func buildQEMUArgs(p config.Paths, vm *config.VMConfig, accel string, sshPort, v
 	}
 
 	if accel == "whpx" {
-		args = append(args, "-accel", "whpx,kernel-irqchip=off", "-cpu", "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+avx,+avx2")
+		// WHPX 下不能在未完整支持 XSAVE/YMM 状态时暴露 AVX/AVX2（否则 Linux 6.8 内核会在
+		// raid6_pq 等模块触发 invalid opcode 并引发 soft lockup 死锁）；关闭 svm 避免 Intel 宿主机告警。
+		args = append(args, "-accel", "whpx,kernel-irqchip=off", "-cpu", "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-svm")
 	} else {
 		args = append(args, "-accel", "tcg,thread=multi", "-cpu", "max")
 	}

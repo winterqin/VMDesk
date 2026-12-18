@@ -30,6 +30,7 @@ vmdesk vm logs <name> --type serial --tail 120 --json
 - **母镜像未下载完整**：检查 `images/` 目录下是否存在 `.part` 残留文件，重新运行 `vmdesk image pull ubuntu-24.04 --json` 触发 SHA256 校验。
 - **端口冲突或后台残留进程**：确认 `127.0.0.1:17890` 未被其他程序占用，必要时执行 `vmdesk vm stop <name> --force --json`。
 - **首启 cloud-init 未完成**：TCG 模式下首次引导初始化耗时较长，观察 `serial` 日志直到出现 `login:` 提示符。
+- **WHPX 内核启动异常**：若 `serial` 日志在开机数秒内出现 `AVX detected but unusable`、`invalid opcode` 或 `watchdog: BUG: soft lockup`，请确认已升级至修复 WHPX CPU 标志后的最新 `vmdesk.exe`（WHPX 下需使用 `-cpu qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-svm`）。
 
 ---
 
