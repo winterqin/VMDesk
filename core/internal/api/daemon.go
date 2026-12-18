@@ -1108,8 +1108,8 @@ if xrandr | grep -q " ${MODE} "; then
   xrandr --output VNC-0 --mode "$MODE"
 else
   command -v cvt >/dev/null 2>&1 || { echo "cvt not installed (install xcvt)" >&2; exit 1; }
-  MODELINE=$(cvt %d %d 60 | awk '/Modeline/{$1=""; sub(/^ /,""); print}')
-  MNAME=$(printf '%%s\n' "$MODELINE" | awk '{print $1}' | tr -d '"')
+  MODELINE=$(cvt %d %d 60 | awk '/Modeline/{$1=""; sub(/^ /,""); gsub(/"/,""); print}')
+  MNAME=$(printf '%%s\n' "$MODELINE" | awk '{print $1}')
   xrandr --newmode $MODELINE 2>/dev/null || true
   xrandr --addmode VNC-0 "$MNAME" 2>/dev/null || true
   xrandr --output VNC-0 --mode "$MNAME"

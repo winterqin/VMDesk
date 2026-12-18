@@ -245,7 +245,11 @@ export default function WorkspaceDrawer({
     try {
       const res = await api.updateVMConfig(vm.name, { display: nextDisplay });
       await onRefresh();
-      const liveText = res.applied_live?.length ? `（已实时生效：${res.applied_live.join(', ')}）` : '（配置已保存）';
+      const liveText = res.applied_live?.length
+        ? `（已实时生效：${res.applied_live.join(', ')}）`
+        : res.live_warnings?.length
+          ? `（已保存，实时生效提示：${res.live_warnings.join('; ')}）`
+          : '（配置已保存）';
       notify(`显示设置已更新 ${liveText}`);
     } catch (err) {
       notify(`保存显示设置失败: ${err.message}`);
@@ -288,7 +292,9 @@ export default function WorkspaceDrawer({
       await onRefresh();
       const note = res.applied_live?.includes('timezone')
         ? `时区已实时对齐至 ${targetTZ}`
-        : `时区已保存为 ${targetTZ}`;
+        : res.live_warnings?.length
+          ? `时区已保存为 ${targetTZ}（${res.live_warnings.join('; ')}）`
+          : `时区已保存为 ${targetTZ}`;
       notify(note);
     } catch (err) {
       notify(`对齐时区失败: ${err.message}`);
