@@ -247,7 +247,7 @@ Environment=HOME=/home/%s
 Environment=USER=%s
 WorkingDirectory=/home/%s
 ExecStartPre=-/usr/bin/vncserver -kill :1
-ExecStart=/usr/bin/Xtigervnc :1 -geometry 1366x820 -depth 24 -SecurityTypes None -localhost no -rfbport 5901 -AcceptSetDesktopSize=1 -AlwaysShared
+ExecStart=/usr/bin/Xtigervnc :1 -geometry 1366x820 -depth 24 -SecurityTypes None -localhost no -rfbport 5901 -AcceptSetDesktopSize=1 -AlwaysShared -BlacklistThreshold=0 -BlacklistTimeout=0
 ExecStartPost=/bin/bash -c 'sleep 1; DISPLAY=:1 /home/%s/.vnc/xstartup &'
 Restart=always
 RestartSec=3
@@ -319,6 +319,70 @@ func SyncGuestAgentConfig(p config.Paths, vm *config.VMConfig, apiBase, gatewayH
 	b64 := base64.StdEncoding.EncodeToString(raw)
 	cmd := fmt.Sprintf("if [ -f /etc/systemd/system/vmdesk-agent.service ]; then echo %s | base64 -d | sudo tee /etc/vmdesk-agent.json >/dev/null && sudo systemctl restart vmdesk-agent.service 2>/dev/null || true; else echo %s | base64 -d | sudo tee /etc/host-sync.json >/dev/null && sudo systemctl restart host-sync.service 2>/dev/null || true; fi", b64, b64)
 	_, _, _, err = qemu.ExecSSH(p, vm.Name, cmd, 15*time.Second)
+	return err
+}
+
+// ApplyGuestRuntimeTuning 向运行中的 Guest 写入幂等网络延迟优化（BBR、关闭空闲慢启动、IPv6 与 Firefox QUIC/HTTP3 策略）
+// 并为既有桌面实例的 Xtigervnc 启动脚本补齐 -BlacklistThreshold=0 -BlacklistTimeout=0，防止本地网关被误拉黑。
+func ApplyGuestRuntimeTuning(p config.Paths, vm *config.VMConfig) error {
+	if !qemu.IsRunning(p, vm.Name) {
+		return nil
+	}
+	disableIPv6 := 0
+	if vm.Proxy.BlockIPv6 {
+		disableIPv6 = 1
+	}
+	script := fmt.Sprintf(`set -e
+# 1) 补齐 Xtigervnc 防误拉黑参数（幂等，不中断当前桌面会话，下次重启生效）
+for f in /usr/local/libexec/start-desktop.sh /etc/systemd/system/display-vnc.service; do
+  if [ -f "$f" ] && grep -q "Xtigervnc" "$f" && ! grep -q "BlacklistThreshold" "$f"; then
+    sudo sed -i 's|-AlwaysShared|-AlwaysShared -BlacklistThreshold=0 -BlacklistTimeout=0|g' "$f" || true
+  fi
+done
+if [ -f /etc/systemd/system/display-vnc.service ]; then
+  sudo systemctl daemon-reload 2>/dev/null || true
+fi
+
+# 2) 内核高延迟代理链路 TCP 调优（BBR + fq + 关闭 idle 慢启动重置 + 大缓冲）
+sudo modprobe tcp_bbr 2>/dev/null || true
+CC="cubic"
+if sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr; then
+  CC="bbr"
+fi
+sudo tee /etc/sysctl.d/99-vmdesk-net.conf >/dev/null <<EOF
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = ${CC}
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_fastopen = 3
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.ipv4.tcp_rmem = 4096 262144 16777216
+net.ipv4.tcp_wmem = 4096 262144 16777216
+net.ipv6.conf.all.disable_ipv6 = %d
+net.ipv6.conf.default.disable_ipv6 = %d
+EOF
+sudo sysctl -p /etc/sysctl.d/99-vmdesk-net.conf >/dev/null 2>&1 || true
+
+# 3) Firefox 禁用被虚拟网关阻断的 HTTP/3 QUIC (UDP 443) 与无用 IPv6 解析，消除数百次 UDP 探测超时
+sudo mkdir -p /etc/firefox
+if [ ! -f /etc/firefox/syspref.js ] || ! grep -q "network.http.http3.enable" /etc/firefox/syspref.js 2>/dev/null; then
+  sudo tee -a /etc/firefox/syspref.js >/dev/null <<'EOF'
+pref("network.http.http3.enable", false);
+pref("network.dns.disableIPv6", true);
+EOF
+fi
+for prof in /home/*/.mozilla/firefox/*.default* /home/*/.mozilla/firefox/*; do
+  if [ -d "$prof" ] && [ -f "$prof/prefs.js" ]; then
+    if ! grep -q "network.http.http3.enable" "$prof/user.js" 2>/dev/null; then
+      cat <<'EOF' >> "$prof/user.js"
+user_pref("network.http.http3.enable", false);
+user_pref("network.dns.disableIPv6", true);
+EOF
+    fi
+  fi
+done
+`, disableIPv6, disableIPv6)
+	_, _, _, err := qemu.ExecSSH(p, vm.Name, script, 15*time.Second)
 	return err
 }
 
