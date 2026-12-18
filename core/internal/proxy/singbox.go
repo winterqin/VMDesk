@@ -33,9 +33,10 @@ type Runner struct {
 	relayName  string
 	exitName   string
 
-	dnsCache  *dnsCache
-	dnsPoolMu sync.Mutex
-	dnsPool   []idleDNSConn
+	dnsCache      *dnsCache
+	dnsPoolMu     sync.Mutex
+	dnsPoolClosed bool
+	dnsPool       []idleDNSConn
 }
 
 // StartRunner 根据 VM 的双层代理策略启动一个独立的 sing-box 实例（或直连系统模式）。

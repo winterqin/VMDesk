@@ -110,6 +110,18 @@ export default function App() {
 
       setOpenTabs((tabs) => tabs.filter((t) => list.some((v) => v.name === t)));
       setSelectedName((cur) => (cur && list.some((v) => v.name === cur) ? cur : ''));
+      // 同步清理已关机/异常退出 VM 的桌面就绪缓存，防止外部 CLI 重启后跳过 /vnc-ready 探测
+      setDesktopReadyMap((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const v of list) {
+          if (v.state !== 'running' && next[v.name]) {
+            next[v.name] = false;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
     } catch (_) {}
   }, []);
 
@@ -136,6 +148,11 @@ export default function App() {
     if (!selectedVM || selectedVM.state !== 'running') {
       setBootSeconds(0);
       setGatewayDetached(false);
+      if (selectedVM?.name) {
+        setDesktopReadyMap((prev) =>
+          prev[selectedVM.name] ? { ...prev, [selectedVM.name]: false } : prev
+        );
+      }
       return;
     }
     let stopped = false;

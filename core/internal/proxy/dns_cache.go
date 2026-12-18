@@ -20,7 +20,7 @@ const (
 	dnsCacheMaxTTL   = 10 * time.Minute
 	dnsNegCacheTTL   = 15 * time.Second
 	dnsPoolMaxIdle   = 4
-	dnsPoolIdleTTL   = 25 * time.Second
+	dnsPoolIdleTTL   = 15 * time.Second
 )
 
 type dnsCacheEntry struct {
@@ -77,7 +77,7 @@ func (c *dnsCache) set(key string, resp []byte, ttl time.Duration, now time.Time
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.entries) >= dnsCacheMaxItems {
-		// 先清理过期条目；若仍满则淘汰最早过期的若干项
+		// 先清理过期条目；若仍满则淘汰最早过期的一项
 		for k, v := range c.entries {
 			if now.After(v.expiresAt) {
 				delete(c.entries, k)
@@ -105,14 +105,14 @@ func (c *dnsCache) set(key string, resp []byte, ttl time.Duration, now time.Time
 
 func (c *dnsCache) do(key string, fn func() ([]byte, error)) ([]byte, error) {
 	now := time.Now()
-	if cached, ok := c.get(key, now); ok {
-		return cached, nil
-	}
 
 	c.mu.Lock()
-	if ent, ok := c.entries[key]; ok && !now.After(ent.expiresAt) {
-		c.mu.Unlock()
-		return ent.resp, nil
+	if ent, ok := c.entries[key]; ok {
+		if !now.After(ent.expiresAt) {
+			c.mu.Unlock()
+			return ent.resp, nil
+		}
+		delete(c.entries, key)
 	}
 	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
@@ -123,21 +123,32 @@ func (c *dnsCache) do(key string, fn func() ([]byte, error)) ([]byte, error) {
 	c.inflight[key] = call
 	c.mu.Unlock()
 
-	resp, err := fn()
+	var (
+		resp []byte
+		err  error
+		done bool
+	)
+	defer func() {
+		if !done {
+			call.err = errors.New("dns upstream resolver panicked")
+		} else {
+			call.resp = resp
+			call.err = err
+		}
+		// 先移除 inflight 条目再唤醒等待者，避免失败后新请求搭上旧失败 call 的便车；同时防止 panic 造成永久死锁
+		c.mu.Lock()
+		delete(c.inflight, key)
+		c.mu.Unlock()
+		close(call.done)
+	}()
+
+	resp, err = fn()
+	done = true
 	if err == nil && len(resp) >= 12 {
 		if ttl := extractDNSCacheTTL(resp); ttl > 0 {
 			c.set(key, resp, ttl, time.Now())
 		}
 	}
-
-	call.resp = resp
-	call.err = err
-	close(call.done)
-
-	c.mu.Lock()
-	delete(c.inflight, key)
-	c.mu.Unlock()
-
 	return resp, err
 }
 
@@ -155,8 +166,8 @@ func parseDNSQuestion(msg []byte) (key string, qtype uint16, qclass uint16, qEnd
 	if len(msg) < 17 {
 		return "", 0, 0, 0, false
 	}
-	// 必须是查询报文 (QR=0) 且仅含 1 个问题
-	if msg[2]&0x80 != 0 {
+	// 必须是标准查询报文 (QR=0 且 Opcode=0) 且仅含 1 个问题
+	if msg[2]&0x80 != 0 || msg[2]&0x78 != 0 {
 		return "", 0, 0, 0, false
 	}
 	if binary.BigEndian.Uint16(msg[4:6]) != 1 {
@@ -264,7 +275,7 @@ func extractDNSCacheTTL(resp []byte) time.Duration {
 		var ok bool
 		off, ok = skipDNSName(resp, off)
 		if !ok || off+4 > len(resp) {
-			return dnsCacheMinTTL
+			return 0
 		}
 		off += 4
 	}
@@ -275,13 +286,13 @@ func extractDNSCacheTTL(resp []byte) time.Duration {
 		var ok bool
 		off, ok = skipDNSName(resp, off)
 		if !ok || off+10 > len(resp) {
-			break
+			return 0
 		}
 		ttl := binary.BigEndian.Uint32(resp[off+4 : off+8])
 		rdLen := int(binary.BigEndian.Uint16(resp[off+8 : off+10]))
 		off += 10 + rdLen
 		if off > len(resp) {
-			break
+			return 0
 		}
 		if !hasTTL || ttl < minTTL {
 			minTTL = ttl
@@ -302,6 +313,9 @@ func extractDNSCacheTTL(resp []byte) time.Duration {
 }
 
 func exchangeTCPDNS(conn net.Conn, dnsQuery []byte, timeout time.Duration) ([]byte, error) {
+	if len(dnsQuery) < 12 || len(dnsQuery) > 65535 {
+		return nil, fmt.Errorf("invalid dns query length %d", len(dnsQuery))
+	}
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return nil, err
 	}
@@ -318,12 +332,16 @@ func exchangeTCPDNS(conn net.Conn, dnsQuery []byte, timeout time.Duration) ([]by
 		return nil, err
 	}
 	respLen := int(binary.BigEndian.Uint16(lenBuf[:]))
-	if respLen <= 0 || respLen > 65535 {
+	if respLen < 12 || respLen > 65535 {
 		return nil, fmt.Errorf("invalid dns reply length %d", respLen)
 	}
 	resp := make([]byte, respLen)
 	if _, err := io.ReadFull(conn, resp); err != nil {
 		return nil, err
+	}
+	// 校验 TxID 一致，防止复用 TCP 长连接出现错帧污染缓存或连接池
+	if resp[0] != dnsQuery[0] || resp[1] != dnsQuery[1] {
+		return nil, fmt.Errorf("dns txid mismatch: got 0x%02x%02x want 0x%02x%02x", resp[0], resp[1], dnsQuery[0], dnsQuery[1])
 	}
 	return resp, nil
 }
@@ -331,6 +349,9 @@ func exchangeTCPDNS(conn net.Conn, dnsQuery []byte, timeout time.Duration) ([]by
 func (r *Runner) popIdleDNSConn() (net.Conn, string, bool) {
 	r.dnsPoolMu.Lock()
 	defer r.dnsPoolMu.Unlock()
+	if r.dnsPoolClosed {
+		return nil, "", false
+	}
 	now := time.Now()
 	for len(r.dnsPool) > 0 {
 		last := r.dnsPool[len(r.dnsPool)-1]
@@ -347,16 +368,9 @@ func (r *Runner) putIdleDNSConn(conn net.Conn, server string) {
 	if conn == nil {
 		return
 	}
-	r.mu.Lock()
-	closed := r.closed
-	r.mu.Unlock()
-	if closed {
-		_ = conn.Close()
-		return
-	}
 	r.dnsPoolMu.Lock()
-	defer r.dnsPoolMu.Unlock()
-	if len(r.dnsPool) >= dnsPoolMaxIdle {
+	if r.dnsPoolClosed || len(r.dnsPool) >= dnsPoolMaxIdle {
+		r.dnsPoolMu.Unlock()
 		_ = conn.Close()
 		return
 	}
@@ -365,10 +379,12 @@ func (r *Runner) putIdleDNSConn(conn net.Conn, server string) {
 		server:   server,
 		lastUsed: time.Now(),
 	})
+	r.dnsPoolMu.Unlock()
 }
 
 func (r *Runner) closeDNSConns() {
 	r.dnsPoolMu.Lock()
+	r.dnsPoolClosed = true
 	conns := r.dnsPool
 	r.dnsPool = nil
 	r.dnsPoolMu.Unlock()
@@ -381,10 +397,10 @@ func (r *Runner) resolveDNSUpstream(ctx context.Context, dnsQuery []byte) ([]byt
 	if len(dnsQuery) < 12 {
 		return nil, errors.New("dns query too short")
 	}
-	// 1) 优先复用已有 Keep-Alive TCP DNS 连接（RFC 7766），将未命中缓存的新域名解析从 ~5 RTT 降到 1 RTT
+	// 1) 优先复用已有 Keep-Alive TCP DNS 连接（RFC 7766），短超时避免黑洞连接拖满 6s UDP 窗口
 	if r != nil {
 		if pooledConn, srv, ok := r.popIdleDNSConn(); ok {
-			resp, err := exchangeTCPDNS(pooledConn, dnsQuery, 5*time.Second)
+			resp, err := exchangeTCPDNS(pooledConn, dnsQuery, 2500*time.Millisecond)
 			if err == nil {
 				r.putIdleDNSConn(pooledConn, srv)
 				return resp, nil

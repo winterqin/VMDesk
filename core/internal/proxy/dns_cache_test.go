@@ -222,3 +222,79 @@ func TestTCPDNSPoolReuse(t *testing.T) {
 		t.Fatalf("expected 1 TCP accept and 3 reused DNS queries, got accepts=%d queries=%d", accepts.Load(), queries.Load())
 	}
 }
+
+func TestDNSPoolClosePreventsLeak(t *testing.T) {
+	r := &Runner{dnsCache: newDNSCache()}
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+
+	r.Close()
+	r.putIdleDNSConn(c1, "1.1.1.1:53")
+
+	r.dnsPoolMu.Lock()
+	poolLen := len(r.dnsPool)
+	r.dnsPoolMu.Unlock()
+	if poolLen != 0 {
+		t.Fatalf("expected closed runner pool to stay empty, got %d", poolLen)
+	}
+	// c1 must have been closed immediately; writing from c2 should fail
+	_ = c2.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := c2.Write([]byte("ping")); err == nil {
+		t.Fatalf("expected c1 to be closed after putIdleDNSConn on closed Runner")
+	}
+}
+
+func TestExchangeTCPDNS_RejectsTxIDMismatch(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	q := buildTestDNSQuery(0x1111, "example.com", 1)
+	go func() {
+		var lb [2]byte
+		_, _ = io.ReadFull(c2, lb[:])
+		req := make([]byte, int(binary.BigEndian.Uint16(lb[:])))
+		_, _ = io.ReadFull(c2, req)
+		wrong := buildTestDNSAnswer(buildTestDNSQuery(0x9999, "example.com", 1), 0, 60, [4]byte{1, 1, 1, 1}, true)
+		frame := make([]byte, 2+len(wrong))
+		binary.BigEndian.PutUint16(frame[0:2], uint16(len(wrong)))
+		copy(frame[2:], wrong)
+		_, _ = c2.Write(frame)
+	}()
+
+	if _, err := exchangeTCPDNS(c1, q, 2*time.Second); err == nil {
+		t.Fatalf("expected TxID mismatch error")
+	}
+}
+
+func TestDNSCache_PanicDoesNotDeadlockAndOpcodeFilter(t *testing.T) {
+	// Non-standard opcode (e.g., UPDATE = 5) must be rejected by parseDNSQuestion
+	upd := buildTestDNSQuery(0x3333, "example.com", 1)
+	upd[2] |= 5 << 3
+	if _, _, _, _, ok := parseDNSQuestion(upd); ok {
+		t.Fatalf("expected non-QUERY opcode to be rejected")
+	}
+
+	cache := newDNSCache()
+	q := buildTestDNSQuery(0x4444, "panic-test.example", 1)
+	key, _, _, _, ok := parseDNSQuestion(q)
+	if !ok {
+		t.Fatal("parse failed")
+	}
+
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = cache.do(key, func() ([]byte, error) {
+			panic("boom")
+		})
+	}()
+
+	// Subsequent query must NOT deadlock and must invoke fn cleanly
+	resp, err := cache.do(key, func() ([]byte, error) {
+		return buildTestDNSAnswer(q, 0, 60, [4]byte{8, 8, 8, 8}, true), nil
+	})
+	if err != nil || len(resp) < 12 {
+		t.Fatalf("expected recovery after panic, got err=%v len=%d", err, len(resp))
+	}
+}
+

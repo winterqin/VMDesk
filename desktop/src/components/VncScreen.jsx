@@ -38,6 +38,8 @@ export default function VncScreen({
 }) {
   const hostRef = useRef(null);
   const rfbRef = useRef(null);
+  const displayCfgRef = useRef(displayCfg);
+  displayCfgRef.current = displayCfg;
   const [status, setStatus] = useState('connecting');
   const [message, setMessage] = useState('正在连接画面...');
 
@@ -67,7 +69,7 @@ export default function VncScreen({
         });
         rfb.background = '#252018';
         rfb.focusOnClick = true;
-        applyDisplayToRFB(rfb, target, displayCfg);
+        applyDisplayToRFB(rfb, target, displayCfgRef.current);
 
         rfb.addEventListener('connect', () => {
           if (disposed) return;
