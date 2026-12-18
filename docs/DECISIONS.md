@@ -9,7 +9,9 @@
 - **状态**：已采纳
 - **背景**：容器与共享内核子系统共用宿主机内核与网络栈，多实例容易发生路由/DNS/会话串流，且难以流畅运行完整原生桌面软件与各类 AI Desktop 客户端。
 - **决策**：基于便携 `QEMU x86_64` 运行完整独立 Linux Guest；默认 `accel=auto`，启动时通过 `WinHvPlatform.dll` 探测 `HypervisorPresent`，开启 Intel VT-x / AMD-V 时自动启用 `-accel whpx,kernel-irqchip=off`，未开启时自动降级 `-accel tcg,thread=multi` 保证开箱可跑。
-- **注意**：WHPX 必须携带 `kernel-irqchip=off`，以规避 Windows Hypervisor Platform 下的中断控制器兼容性问题。
+- **注意**：
+  - WHPX 必须携带 `kernel-irqchip=off`，以规避 Windows Hypervisor Platform 下的中断控制器兼容性问题。
+  - WHPX 下固定使用 `-cpu qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-svm`，**严禁暴露 `+avx`/`+avx2`**（QEMU WHPX 的 XSAVE/YMM 状态与 Linux 6.8 内核存在不匹配：`qemu64` 无 `xsave` 时暴露 AVX/AVX2 会导致 `raid6_pq` 等内核模块触发 `invalid opcode` 并在开机 3 秒内 `soft lockup` 死锁；即使强开 `xsave` 也会触发 `XSAVE consistency problem` 内核告警；关闭 `svm` 则避免 Intel 宿主机输出冗余特征告警）。
 
 ## ADR-002：每 VM 独立用户态 `gVisor netstack` L2 网关 + 独立 `sing-box`（免驱动）
 
