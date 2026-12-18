@@ -1,0 +1,40 @@
+name: CI (PR Check)
+
+on:
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  verify:
+    name: Build & Test (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+
+      - name: Go vet & unit tests
+        working-directory: core
+        run: |
+          go vet ./...
+          go test -v ./...
+          go build -o ..\bin\vmdesk.exe .\cmd\vmdesk
+
+      - name: Setup Node.js & pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Build Desktop Frontend
+        working-directory: desktop
+        run: |
+          pnpm install --no-frozen-lockfile
+          npm run build:web

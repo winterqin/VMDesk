@@ -1,0 +1,148 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "自定义发布版本号（留空自动按 package.json 版本 + 构建号生成）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  QEMU_WIN_URL: https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260811.exe
+  SINGBOX_VERSION: 1.14.10
+
+jobs:
+  build-windows-release:
+    name: Package Windows EXE (Setup / Portable / Green ZIP / CLI)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute version & release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $pkg = Get-Content desktop\package.json -Raw | ConvertFrom-Json
+          $baseVer = $pkg.version
+          $customTag = "${{ github.event.inputs.release_tag }}".Trim()
+          if ($customTag -ne "") {
+            $tag = $customTag
+          } else {
+            $tag = "v$baseVer-build.${{ github.run_number }}"
+          }
+          "version=$baseVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "Release Tag: $tag (App Version: $baseVer)"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+
+      - name: Test & build Go core (vmdesk.exe)
+        working-directory: core
+        shell: pwsh
+        run: |
+          go vet ./...
+          go test -v ./...
+          New-Item -ItemType Directory -Force -Path ..\bin | Out-Null
+          go build -trimpath -ldflags="-s -w" -o ..\bin\vmdesk.exe .\cmd\vmdesk
+
+      - name: Download & extract bundled runtimes (QEMU x86_64 + sing-box)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path runtime\downloads, runtime\qemu, runtime\sing-box | Out-Null
+
+          Write-Output "Downloading sing-box v$env:SINGBOX_VERSION..."
+          $sbUrl = "https://github.com/SagerNet/sing-box/releases/download/v$env:SINGBOX_VERSION/sing-box-$env:SINGBOX_VERSION-windows-amd64.zip"
+          curl.exe -fL $sbUrl -o runtime\downloads\sing-box.zip
+          Expand-Archive -Force runtime\downloads\sing-box.zip -DestinationPath runtime\downloads\sing-box-ext
+          $sbExe = Get-ChildItem runtime\downloads\sing-box-ext -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+          Copy-Item -Force $sbExe.FullName runtime\sing-box\sing-box.exe
+
+          Write-Output "Downloading QEMU for Windows..."
+          curl.exe -fL $env:QEMU_WIN_URL -o runtime\downloads\qemu-setup.exe
+          7z x -y "-oruntime\qemu" runtime\downloads\qemu-setup.exe | Select-Object -Last 10
+
+          & .\scripts\stage-runtime.ps1 `
+            -QemuSrc "$PWD\runtime\qemu" `
+            -SingBoxExe "$PWD\runtime\sing-box\sing-box.exe" `
+            -VmdeskExe "$PWD\bin\vmdesk.exe" `
+            -OutDir "$PWD\desktop\build-runtime"
+
+      - name: Setup Node.js & pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Install desktop dependencies & build Windows packages
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          pnpm install --no-frozen-lockfile
+          node .\node_modules\electron\install.js
+          npm run build:web
+          npx electron-builder --win --x64 --publish never
+
+      - name: Prepare release artifacts & SHA256SUMS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.meta.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+
+          Get-ChildItem desktop\release -File | Where-Object {
+            $_.Name -match '\.(exe|zip)$' -and $_.Name -notmatch 'blockmap'
+          } | Copy-Item -Destination release-assets\ -Force
+
+          Copy-Item -Force bin\vmdesk.exe "release-assets\vmdesk-cli-$ver-windows-amd64.exe"
+
+          $sums = @()
+          Get-ChildItem release-assets -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
+            $sums += "$h  $($_.Name)"
+          }
+          $sums -join "`n" | Set-Content -Path release-assets\SHA256SUMS.txt -Encoding UTF8
+          Get-ChildItem release-assets | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: VMDesk ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## VMDesk Windows 发行版
+
+            内置轻量 QEMU (x86_64) + sing-box 双层代理内核 + Go 核心引擎，下载后即可直接运行（首次打开在左侧「母镜像」页一键下载纯净 Ubuntu 24.04 镜像即可使用）。
+
+            ### 产物说明
+            - **`VMDesk-Setup-*-x64.exe`**：标准安装版（支持自选安装路径、创建桌面快捷方式与卸载）
+            - **`VMDesk-Portable-*-x64.exe`**：单文件便携版（免安装，双击直接运行，数据存于同目录 `VMDeskData`）
+            - **`VMDesk-Green-*-win-x64.zip`**：绿色免安装压缩包（解压即用）
+            - **`vmdesk-cli-*-windows-amd64.exe`**：独立 Go CLI 命令行引擎（供脚本与 AI Agent 自动化调用）
+            - **`SHA256SUMS.txt`**：全部产物 SHA256 校验值
+          files: |
+            release-assets/*

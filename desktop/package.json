@@ -1,0 +1,79 @@
+{
+  "name": "vmdesk-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "VMDesk — 淡黄色护眼风格轻量隔离虚拟机客户端",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev:web": "vite --port 5178 --strictPort",
+    "build:web": "vite build",
+    "start": "electron .",
+    "dev": "vite build && electron .",
+    "pack:win": "vite build && electron-builder --win --x64"
+  },
+  "dependencies": {
+    "@novnc/novnc": "^1.5.0",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "vite": "^6.0.5"
+  },
+  "build": {
+    "appId": "com.vmdesk.app",
+    "productName": "VMDesk",
+    "copyright": "Copyright © 2026 VMDesk",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build-runtime",
+        "to": "runtime"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "VMDesk",
+      "artifactName": "VMDesk-Setup-${version}-x64.${ext}"
+    },
+    "portable": {
+      "artifactName": "VMDesk-Portable-${version}-x64.${ext}"
+    },
+    "zip": {
+      "artifactName": "VMDesk-Green-${version}-win-x64.${ext}"
+    }
+  }
+}

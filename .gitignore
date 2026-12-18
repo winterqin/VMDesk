@@ -1,0 +1,27 @@
+# 运行时二进制、镜像与实例数据（体积大或含本机密钥/密码，不进版本库）
+/runtime/
+/images/
+/instances/
+/shared/
+/bin/
+
+# 本机全局配置（含代理节点密码/密钥）
+/config.json
+
+# 编译产物与前端依赖
+/desktop/node_modules/
+/desktop/dist/
+/desktop/release/
+/desktop/build-runtime/
+
+# 临时与大文件兜底
+*.exe
+*.dll
+*.qcow2
+*.img
+*.iso
+*.part
+*.log
+*.ppm
+.env
+.env.*
