@@ -85,6 +85,12 @@ Each VM owns an isolated L2 `gVisor netstack` gateway (`10.88.0.1` <-> guest `10
 vmdesk proxy node add relay-gw --role relay --type socks5 --server <RELAY_HOST> --port <PORT> --user <USER> --pass <PASS> --json
 vmdesk proxy node add exit-a   --role exit  --type socks5 --server <EXIT_HOST>  --port <PORT> --user <USER> --pass <PASS> --json
 
+# Or import an airport subscription / pasted share links in one shot (Base64 list, Clash YAML, sing-box JSON auto-detected).
+# The subscription URL is a credential: pass it only on the command line, never print or persist it in notes/docs.
+vmdesk proxy import --url <SUBSCRIPTION_URL> --tag airport --dry-run --json   # preview names/types/regions first
+vmdesk proxy import --url <SUBSCRIPTION_URL> --tag airport --profiles --json   # persist + one direct profile per node
+vmdesk proxy import --url <SUBSCRIPTION_URL> --tag airport --prune --json      # later refresh; referenced nodes are kept
+
 # Compose & end-to-end test a reusable proxy profile (measures real latency, IP, country, TZ via sing-box)
 vmdesk proxy profile add route-a --relay relay-gw --exit exit-a --json
 vmdesk proxy profile test route-a --json

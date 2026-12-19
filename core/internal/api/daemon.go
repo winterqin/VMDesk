@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -84,6 +85,7 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("/api/vms/", d.handleVMSub)
 	mux.HandleFunc("/api/proxy/nodes", d.handleProxyNodes)
 	mux.HandleFunc("/api/proxy/nodes/", d.handleProxyNodeSub)
+	mux.HandleFunc("/api/proxy/subscription", d.handleProxySubscription)
 	mux.HandleFunc("/api/proxy/profiles", d.handleProxyProfiles)
 	mux.HandleFunc("/api/proxy/profiles/", d.handleProxyProfileSub)
 	mux.HandleFunc("/api/jobs/", d.handleJob)
@@ -872,6 +874,12 @@ func (d *Daemon) handleProxyNodeSub(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeName := parts[0]
 
+	// POST /api/proxy/nodes/parse — 解析单条分享链接（不保存）。仅拦截 POST，保证名为 "parse" 的节点仍可被删除。
+	if len(parts) == 1 && nodeName == "parse" && r.Method == http.MethodPost {
+		d.handleProxyNodeParse(w, r)
+		return
+	}
+
 	// POST /api/proxy/nodes/{name}/ping — 测试代理节点 TCP 连通性与延迟
 	if len(parts) == 2 && parts[1] == "ping" && r.Method == http.MethodPost {
 		d.cfgMu.Lock()
@@ -930,6 +938,114 @@ func (d *Daemon) handleProxyNodeSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "removed": nodeName})
+}
+
+// POST /api/proxy/nodes/parse — 把单条分享链接解析为节点草稿（不保存），供桌面端"识别填充"使用。
+func (d *Daemon) handleProxyNodeParse(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+		return
+	}
+	var req struct {
+		Link string `json:"link"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	node, err := proxy.ParseShareLink(req.Link)
+	if err != nil {
+		if errors.Is(err, proxy.ErrNotShareLink) {
+			writeErr(w, 400, fmt.Errorf("未能识别链接格式，支持 vless:// vmess:// ss:// trojan:// hysteria2:// socks5:// http(s)://"))
+			return
+		}
+		writeErr(w, 400, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "node": node})
+}
+
+// POST /api/proxy/subscription — 从订阅 URL 或直接粘贴的正文批量导入节点。
+func (d *Daemon) handleProxySubscription(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+		return
+	}
+	var req struct {
+		URL       string `json:"url"`
+		Content   string `json:"content"`
+		UserAgent string `json:"user_agent"`
+		Tag       string `json:"tag"`
+		Prune     bool   `json:"prune"`
+		Profiles  bool   `json:"profiles"`
+		Role      string `json:"role"`
+		Region    string `json:"region"`
+		Note      string `json:"note"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if (req.URL == "") == (strings.TrimSpace(req.Content) == "") {
+		writeErr(w, 400, fmt.Errorf("provide either url or content"))
+		return
+	}
+	var (
+		body []byte
+		err  error
+	)
+	if req.URL != "" {
+		body, err = proxy.FetchSubscription(req.URL, 30*time.Second, req.UserAgent)
+		if err != nil {
+			writeErr(w, 502, err)
+			return
+		}
+	} else {
+		body = []byte(req.Content)
+	}
+	parsed, err := proxy.ParseSubscription(body)
+	if err != nil {
+		if parsed == nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeErr(w, 400, fmt.Errorf("%v (skipped %d unsupported entries, %d info entries)", err, len(parsed.Skipped), parsed.InfoEntries))
+		return
+	}
+
+	vmCfgs, vmErr := qemu.ListVMConfigs(d.paths)
+	if vmErr != nil && req.Prune {
+		writeErr(w, 500, fmt.Errorf("cannot check node references before prune: %w", vmErr))
+		return
+	}
+
+	d.cfgMu.Lock()
+	gcfg, err := config.LoadGlobalConfig(d.paths)
+	if err != nil {
+		d.cfgMu.Unlock()
+		writeErr(w, 500, err)
+		return
+	}
+	summary, err := proxy.ApplyImportedNodes(gcfg, vmCfgs, parsed, proxy.ImportOptions{
+		Role:     req.Role,
+		Tag:      req.Tag,
+		Region:   req.Region,
+		Note:     req.Note,
+		Prune:    req.Prune,
+		Profiles: req.Profiles,
+	})
+	if err != nil {
+		d.cfgMu.Unlock()
+		writeErr(w, 400, err)
+		return
+	}
+	err = config.SaveGlobalConfig(d.paths, gcfg)
+	d.cfgMu.Unlock()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "summary": summary})
 }
 
 func (d *Daemon) handleProxyProfiles(w http.ResponseWriter, r *http.Request) {
