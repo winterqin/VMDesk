@@ -592,7 +592,10 @@ vmdesk vm create sandbox-a --image ubuntu-24.04 --cpus 4 --memory 4096 --tz UTC 
 vmdesk vm create sandbox-b --image ubuntu-24.04 --cpus 4 --memory 4096 --tz America/New_York --json
 vmdesk vm start sandbox-a --wait-ssh --json
 
-<span class="c-cmt" data-i18n="code.cli3"># 3. 编排双跳代理线路 Profile、端到端测速，关机绑定后开机自动对齐出口时区/语言</span>
+<span class="c-cmt" data-i18n="code.cliProxy"># 3. 导入订阅或分享链接；先用 --dry-run 预检，刷新时去掉 --dry-run 并加 --prune</span>
+vmdesk proxy import --url &lt;SUBSCRIPTION_URL&gt; --tag airport --dry-run --json
+
+<span class="c-cmt" data-i18n="code.cli3"># 4. 编排双跳代理线路 Profile、端到端测速，关机绑定后开机自动对齐出口时区/语言</span>
 vmdesk proxy node add relay-gw --role relay --type socks5 --server &lt;RELAY_HOST&gt; --port 1080 --json
 vmdesk proxy node add exit-a   --role exit  --type socks5 --server &lt;EXIT_HOST&gt;  --port 1080 --json
 vmdesk proxy profile add route-a --relay relay-gw --exit exit-a --json

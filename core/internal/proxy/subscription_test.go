@@ -187,6 +187,14 @@ func TestParseShareLinkSocksAndHTTP(t *testing.T) {
 	if node.Type != "http" || !node.TLS || node.SNI != "web.example.com" || node.Port != 8443 {
 		t.Fatalf("unexpected https node: %+v", node)
 	}
+
+	node, err = ParseShareLink("https://u:p@203.0.113.22?sni=default.example.com#http-default")
+	if err != nil {
+		t.Fatalf("ParseShareLink https default port: %v", err)
+	}
+	if node.Type != "http" || !node.TLS || node.Port != 443 {
+		t.Fatalf("https without a port must default to 443: %+v", node)
+	}
 }
 
 func TestParseShareLinkUnsupported(t *testing.T) {
@@ -253,6 +261,9 @@ proxies:
     cipher: auto
     tls: true
     servername: ws.example.com
+    alpn:
+      - h2
+      - http/1.1
     network: ws
     ws-opts:
       path: /ray
@@ -301,12 +312,15 @@ proxies:
 		}
 	}
 	ss := parsed.Nodes[0]
-	if ss.Type != "shadowsocks" || ss.Method != "aes-256-gcm" || ss.Extra["plugin"] != "obfs-local" || ss.Extra["plugin_opts"] != "mode=http;host=cdn.example.com" {
+	if ss.Type != "shadowsocks" || ss.Method != "aes-256-gcm" || ss.Extra["plugin"] != "obfs-local" || ss.Extra["plugin_opts"] != "obfs=http;obfs-host=cdn.example.com" {
 		t.Fatalf("unexpected ss node: %+v", ss)
 	}
 	vm := parsed.Nodes[1]
 	if vm.Type != "vmess" || !vm.TLS || vm.SNI != "ws.example.com" || vm.Extra["transport"] == nil {
 		t.Fatalf("unexpected vmess node: %+v", vm)
+	}
+	if tlsObj, ok := vm.Extra["tls"].(map[string]any); !ok || len(tlsObj["alpn"].([]string)) != 2 || tlsObj["alpn"].([]string)[0] != "h2" {
+		t.Fatalf("alpn list not preserved: %#v", vm.Extra)
 	}
 	if _, has := vm.Extra["security"]; has {
 		t.Fatalf("auto cipher should not be forced: %#v", vm.Extra)
@@ -323,6 +337,89 @@ proxies:
 	tr := vl.Extra["transport"].(map[string]any)
 	if tr["type"] != "grpc" || tr["service_name"] != "svc-1" {
 		t.Fatalf("grpc transport not mapped: %#v", tr)
+	}
+}
+
+func TestParseClashHTTPTransportAndV2RayPlugin(t *testing.T) {
+	yamlDoc := `
+proxies:
+  - name: ss-v2
+    type: ss
+    server: 203.0.113.50
+    port: 443
+    cipher: aes-256-gcm
+    password: pw-v2
+    plugin: v2ray-plugin
+    plugin-opts:
+      mode: websocket
+      host: cdn.example.com
+      path: /ws
+      tls: true
+      mux: true
+  - name: vmess-http
+    type: vmess
+    server: 203.0.113.51
+    port: 443
+    uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+    alterId: 0
+    cipher: auto
+    tls: true
+    servername: h.example.com
+    alpn: [h2, http/1.1]
+    network: http
+    http-opts:
+      path:
+        - /api
+      headers:
+        Host:
+          - edge.example.com
+`
+	parsed, err := ParseSubscription([]byte(yamlDoc))
+	if err != nil {
+		t.Fatalf("ParseSubscription: %v", err)
+	}
+	if len(parsed.Nodes) != 2 {
+		t.Fatalf("expected 2 nodes, got %d", len(parsed.Nodes))
+	}
+	if got := parsed.Nodes[0].Extra["plugin_opts"]; got != "mode=websocket;host=cdn.example.com;path=/ws;tls=true;mux=1" {
+		t.Fatalf("unexpected v2ray-plugin options: %v", got)
+	}
+	transport, ok := parsed.Nodes[1].Extra["transport"].(map[string]any)
+	hosts, hostsOK := transport["host"].([]string)
+	if !ok || !hostsOK || transport["type"] != "http" || len(hosts) != 1 || hosts[0] != "edge.example.com" || transport["path"] != "/api" {
+		t.Fatalf("http-opts not mapped: %#v", parsed.Nodes[1].Extra)
+	}
+	tlsObj, ok := parsed.Nodes[1].Extra["tls"].(map[string]any)
+	if !ok || len(tlsObj["alpn"].([]string)) != 2 || tlsObj["alpn"].([]string)[1] != "http/1.1" {
+		t.Fatalf("alpn list not preserved: %#v", parsed.Nodes[1].Extra)
+	}
+}
+
+func TestParseSubscriptionClashAllSkippedKeepsDetail(t *testing.T) {
+	yamlDoc := `
+proxies:
+  - name: ssr-only
+    type: ssr
+    server: 203.0.113.60
+    port: 443
+`
+	parsed, err := ParseSubscription([]byte(yamlDoc))
+	if err == nil {
+		t.Fatalf("expected an error when Clash contains no importable proxies")
+	}
+	if parsed == nil || len(parsed.Skipped) != 1 || parsed.Skipped[0] != "unsupported ssr" {
+		t.Fatalf("Clash skip detail lost: parsed=%+v err=%v", parsed, err)
+	}
+}
+
+func TestParseLinksTextSkipsAnnouncementURL(t *testing.T) {
+	parsed, err := ParseLinksText("https://provider.example.com/notice\n" +
+		"trojan://pw-a@node.example.net:443#JP-01\n")
+	if err != nil {
+		t.Fatalf("ParseLinksText: %v", err)
+	}
+	if len(parsed.Nodes) != 1 || parsed.Nodes[0].Name != "JP-01" || len(parsed.Skipped) != 1 {
+		t.Fatalf("announcement URL should be skipped: nodes=%d skipped=%v", len(parsed.Nodes), parsed.Skipped)
 	}
 }
 
@@ -389,10 +486,12 @@ func TestGuessRegionFromName(t *testing.T) {
 		"🇦🇺|澳洲 IEPL 01":  "AU",
 		"🇯🇵 东京 01":       "JP",
 		"US-01":          "US",
-		"premium-sg-01":  "SG",
+		"premium-SG-01":  "SG",
 		"Tokyo Premium":  "JP",
 		"Hong Kong 02":   "HK",
 		"node-a":         "",
+		"My Node 1":      "",
+		"Node No.1":      "",
 	}
 	for name, want := range cases {
 		if got := GuessRegionFromName(name); got != want {
@@ -416,7 +515,7 @@ func TestApplyImportedNodes(t *testing.T) {
 		ProxyProfiles: map[string]config.ProxyProfile{},
 	}
 	// 上一次带 tag 导入留下的节点：其中一个已被线路引用，角色被手动改为 relay。
-	gcfg.ProxyNodes["sub-🇸🇬|新加坡-01"] = config.ProxyNode{Name: "sub-🇸🇬|新加坡-01", Type: "trojan", Server: "old.example.net", Port: 443, Role: "relay", CreatedAt: "2026-01-01T00:00:00+08:00"}
+	gcfg.ProxyNodes["sub-🇸🇬|新加坡-01"] = config.ProxyNode{Name: "sub-🇸🇬|新加坡-01", Type: "trojan", Server: "old.example.net", Port: 443, Role: "relay", Region: "US", CreatedAt: "2026-01-01T00:00:00+08:00"}
 	gcfg.ProxyNodes["manual-a"] = config.ProxyNode{Name: "manual-a", Type: "socks5", Server: "m.example.net", Port: 1080, CreatedAt: "2026-01-01T00:00:00+08:00"}
 	gcfg.ProxyProfiles["p-old"] = config.ProxyProfile{Name: "p-old", Mode: "direct", ExitNode: "sub-🇸🇬|新加坡-01"}
 
@@ -424,7 +523,7 @@ func TestApplyImportedNodes(t *testing.T) {
 		Nodes: []config.ProxyNode{
 			{Name: "🇭🇰|香港-01", Type: "trojan", Server: "a.example.net", Port: 443, Password: "pw1", TLS: true},
 			{Name: "🇭🇰|香港-01", Type: "trojan", Server: "b.example.net", Port: 443, Password: "pw2", TLS: true},
-			{Name: "🇸🇬|新加坡-01", Type: "trojan", Server: "new.example.net", Port: 443, Password: "pw3", TLS: true},
+			{Name: "🇸🇬|新加坡-01", Type: "trojan", Server: "new.example.net", Port: 443, Password: "pw3", TLS: true, Role: "exit", Region: "SG"},
 		},
 		InfoEntries: 2,
 	}
@@ -448,7 +547,7 @@ func TestApplyImportedNodes(t *testing.T) {
 	if _, ok := gcfg.ProxyNodes["manual-a"]; !ok {
 		t.Fatalf("untagged node must not be pruned")
 	}
-	if n := gcfg.ProxyNodes["sub-🇸🇬|新加坡-01"]; n.Server != "new.example.net" || n.Role != "relay" || n.Region != "SG" || n.CreatedAt != "2026-01-01T00:00:00+08:00" {
+	if n := gcfg.ProxyNodes["sub-🇸🇬|新加坡-01"]; n.Server != "new.example.net" || n.Role != "relay" || n.Region != "US" || n.CreatedAt != "2026-01-01T00:00:00+08:00" {
 		t.Fatalf("existing node not refreshed in place: %+v", n)
 	}
 	if summary.InfoEntries != 2 {

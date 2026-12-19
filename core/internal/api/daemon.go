@@ -85,7 +85,6 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("/api/vms/", d.handleVMSub)
 	mux.HandleFunc("/api/proxy/nodes", d.handleProxyNodes)
 	mux.HandleFunc("/api/proxy/nodes/", d.handleProxyNodeSub)
-	mux.HandleFunc("/api/proxy/nodes/parse", d.handleProxyNodeParse)
 	mux.HandleFunc("/api/proxy/subscription", d.handleProxySubscription)
 	mux.HandleFunc("/api/proxy/profiles", d.handleProxyProfiles)
 	mux.HandleFunc("/api/proxy/profiles/", d.handleProxyProfileSub)
@@ -875,6 +874,12 @@ func (d *Daemon) handleProxyNodeSub(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeName := parts[0]
 
+	// POST /api/proxy/nodes/parse — 解析单条分享链接（不保存）。仅拦截 POST，保证名为 "parse" 的节点仍可被删除。
+	if len(parts) == 1 && nodeName == "parse" && r.Method == http.MethodPost {
+		d.handleProxyNodeParse(w, r)
+		return
+	}
+
 	// POST /api/proxy/nodes/{name}/ping — 测试代理节点 TCP 连通性与延迟
 	if len(parts) == 2 && parts[1] == "ping" && r.Method == http.MethodPost {
 		d.cfgMu.Lock()
@@ -1008,6 +1013,12 @@ func (d *Daemon) handleProxySubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	vmCfgs, vmErr := qemu.ListVMConfigs(d.paths)
+	if vmErr != nil && req.Prune {
+		writeErr(w, 500, fmt.Errorf("cannot check node references before prune: %w", vmErr))
+		return
+	}
+
 	d.cfgMu.Lock()
 	gcfg, err := config.LoadGlobalConfig(d.paths)
 	if err != nil {
@@ -1015,7 +1026,7 @@ func (d *Daemon) handleProxySubscription(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err)
 		return
 	}
-	summary, err := proxy.ApplyImportedNodes(gcfg, qemu.ListVMConfigs(d.paths), parsed, proxy.ImportOptions{
+	summary, err := proxy.ApplyImportedNodes(gcfg, vmCfgs, parsed, proxy.ImportOptions{
 		Role:     req.Role,
 		Tag:      req.Tag,
 		Region:   req.Region,

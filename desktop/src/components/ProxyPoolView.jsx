@@ -75,7 +75,8 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
     try {
       const res = await api.parseProxyLink(quickUrl.trim());
       const { role, created_at, extra, ...formFields } = res.node;
-      setNodeForm((prev) => ({ ...prev, ...formFields, extra: extra || undefined }));
+      // 从干净的默认表单开始，避免编辑态残留的 tls / sni / 密码等字段串到新识别的节点上。
+      setNodeForm({ ...EMPTY_NODE, ...formFields, extra: extra || undefined });
       setShowNodeForm(true);
       notify(`已识别节点 "${formFields.name || formFields.server}" 并填入表单，请确认节点角色（中转/出口）后保存`);
     } catch (err) {

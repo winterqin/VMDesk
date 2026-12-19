@@ -42,12 +42,15 @@ var (
 	ErrNotShareLink = errors.New("not a share link")
 	// errIgnoreEntry 表示列表中无需导入也无需报告的条目（如 sing-box 的 selector/urltest 出站）。
 	errIgnoreEntry = errors.New("ignore entry")
+	// errNotClash 表示输入不是 Clash 代理配置文档，ParseSubscription 应继续尝试其他格式。
+	errNotClash = errors.New("not a Clash YAML document")
 
 	shareLinkScheme = regexp.MustCompile(`(?i)^(socks5h|socks5|socks4|socks|https|http|ss|vmess|vless|trojan|hysteria2|hy2)://`)
 	// infoEntryRe 匹配机场塞进节点列表里的套餐信息伪节点（"剩余流量：xx GB"、"套餐到期：..."）。
 	infoEntryRe  = regexp.MustCompile(`(?i)(剩余|到期|过期|套餐|流量|重置|官网|公告|客服|续费|购买|订阅|邮箱|expire|traffic|reset|remaining|official|notice|channel|t\.me)`)
 	urlInMessage = regexp.MustCompile(`(?i)https?://[^\s"']+`)
 	asciiToken   = regexp.MustCompile(`[a-z0-9]+`)
+	asciiWord    = regexp.MustCompile(`[A-Za-z0-9]+`)
 	importTagRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 )
 
@@ -98,10 +101,11 @@ func ParseShareLink(raw string) (config.ProxyNode, error) {
 	case "socks5", "socks5h", "socks", "socks4":
 		node, err = parseCredentialLink("socks5", scheme+"://"+payload, 1080)
 	case "http", "https":
-		node, err = parseCredentialLink("http", scheme+"://"+payload, 80)
-		if err == nil && scheme == "https" {
-			node.TLS = true
+		defPort := 80
+		if scheme == "https" {
+			defPort = 443
 		}
+		node, err = parseCredentialLink("http", scheme+"://"+payload, defPort)
 	default:
 		return config.ProxyNode{}, ErrNotShareLink
 	}
@@ -148,7 +152,7 @@ func parseVMessLink(payload string) (config.ProxyNode, error) {
 	if tlsMode := strings.ToLower(v.TLS); tlsMode == "tls" || tlsMode == "reality" {
 		node.TLS = true
 		node.SNI = v.SNI
-		extra["tls"] = buildTLSObject(v.SNI, v.FP, v.ALPN, false, false, "", "")
+		extra["tls"] = buildTLSObject(v.SNI, v.FP, splitList(v.ALPN), false, false, "", "")
 	}
 	if v.Scy != "" && v.Scy != "auto" {
 		extra["security"] = v.Scy
@@ -185,7 +189,7 @@ func parseVLESSLink(payload string) (config.ProxyNode, error) {
 	if security := strings.ToLower(q.Get("security")); security != "" && security != "none" {
 		node.TLS = true
 		node.SNI = q.Get("sni")
-		extra["tls"] = buildTLSObject(node.SNI, q.Get("fp"), q.Get("alpn"), tlsInsecure(q.Get("allowInsecure")),
+		extra["tls"] = buildTLSObject(node.SNI, q.Get("fp"), splitList(q.Get("alpn")), tlsInsecure(q.Get("allowInsecure")),
 			security == "reality", q.Get("pbk"), q.Get("sid"))
 	}
 	if tr := transportFromParams(q.Get("type"), q.Get("host"), q.Get("path"), q.Get("serviceName")); tr != nil {
@@ -212,7 +216,7 @@ func parseTrojanLink(payload string) (config.ProxyNode, error) {
 	q := u.Query()
 	node.SNI = firstNonEmpty(q.Get("sni"), q.Get("peer"))
 	extra := map[string]any{
-		"tls": buildTLSObject(node.SNI, q.Get("fp"), q.Get("alpn"), tlsInsecure(q.Get("allowInsecure")), false, "", ""),
+		"tls": buildTLSObject(node.SNI, q.Get("fp"), splitList(q.Get("alpn")), tlsInsecure(q.Get("allowInsecure")), false, "", ""),
 	}
 	if tr := transportFromParams(q.Get("type"), q.Get("host"), q.Get("path"), q.Get("serviceName")); tr != nil {
 		extra["transport"] = tr
@@ -236,7 +240,7 @@ func parseHysteria2Link(payload string) (config.ProxyNode, error) {
 	q := u.Query()
 	node.SNI = firstNonEmpty(q.Get("sni"), q.Get("peer"))
 	extra := map[string]any{
-		"tls": buildTLSObject(node.SNI, "", q.Get("alpn"), tlsInsecure(q.Get("insecure")), false, "", ""),
+		"tls": buildTLSObject(node.SNI, "", splitList(q.Get("alpn")), tlsInsecure(q.Get("insecure")), false, "", ""),
 	}
 	if obfs := q.Get("obfs"); obfs != "" {
 		ob := map[string]any{"type": obfs}
@@ -316,7 +320,7 @@ func parseCredentialLink(nodeType, raw string, defPort int) (config.ProxyNode, e
 	if u.Scheme == "https" {
 		node.TLS = true
 		node.SNI = u.Query().Get("sni")
-		node.Extra = map[string]any{"tls": buildTLSObject(node.SNI, "", u.Query().Get("alpn"), false, false, "", "")}
+		node.Extra = map[string]any{"tls": buildTLSObject(node.SNI, "", splitList(u.Query().Get("alpn")), false, false, "", "")}
 	}
 	return node, nil
 }
@@ -327,6 +331,11 @@ func ParseLinksText(text string) (*ParsedSubscription, error) {
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		// 订阅列表里的裸官网 / 公告链接（无端口、无凭据、无节点名）不是代理节点，直接跳过。
+		if looksLikeAnnouncementLink(line) {
+			res.Skipped = append(res.Skipped, describeUnparsed(line))
 			continue
 		}
 		node, err := ParseShareLink(line)
@@ -351,6 +360,27 @@ func IsInfoEntry(name string) bool {
 	return infoEntryRe.MatchString(name)
 }
 
+// looksLikeAnnouncementLink 判断 http(s) 链接是否只是公告 / 官网地址（无显式端口、无 userinfo、无 #节点名）。
+func looksLikeAnnouncementLink(raw string) bool {
+	m := shareLinkScheme.FindString(raw)
+	if m == "" {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSuffix(m, "://"))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	rest := raw[len(m):]
+	if strings.Contains(rest, "#") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return true
+	}
+	return u.User == nil && u.Port() == ""
+}
+
 // ---------------------------------------------------------------------------
 // 订阅正文：Base64 列表 / Clash YAML / sing-box JSON
 // ---------------------------------------------------------------------------
@@ -370,6 +400,9 @@ func ParseSubscription(body []byte) (*ParsedSubscription, error) {
 	}
 	if nodes, skipped, err := ParseClashProxies([]byte(text)); err == nil {
 		return collectProxyList(nodes, skipped)
+	} else if !errors.Is(err, errNotClash) {
+		// 确认是 Clash 文档但没有可用节点：保留 skipped 明细，不再按链接文本回退。
+		return &ParsedSubscription{Skipped: skipped}, err
 	}
 	if decoded, err := decodeBase64Loose(strings.Join(strings.Fields(text), "")); err == nil {
 		if plain := string(decoded); strings.Contains(plain, "://") {
@@ -386,15 +419,15 @@ func ParseSubscription(body []byte) (*ParsedSubscription, error) {
 func ParseClashProxies(data []byte) ([]config.ProxyNode, []string, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, nil, errors.New("not a Clash YAML document")
+		return nil, nil, errNotClash
 	}
 	raw, ok := doc["proxies"]
 	if !ok {
-		return nil, nil, errors.New("Clash YAML has no \"proxies\" list")
+		return nil, nil, errNotClash
 	}
 	list, ok := raw.([]any)
 	if !ok {
-		return nil, nil, errors.New("Clash YAML \"proxies\" is not a list")
+		return nil, nil, errNotClash
 	}
 	return convertProxyList(list, clashProxyToNode)
 }
@@ -488,7 +521,7 @@ func clashProxyToNode(m map[string]any) (config.ProxyNode, error) {
 	}
 	extra := map[string]any{}
 	skipVerify := truthy(m["skip-cert-verify"])
-	alpn := yamlStr(m["alpn"])
+	alpn := yamlList(m["alpn"])
 
 	switch typ {
 	case "shadowsocks":
@@ -499,7 +532,7 @@ func clashProxyToNode(m map[string]any) (config.ProxyNode, error) {
 		}
 		if plugin := yamlStr(m["plugin"]); plugin != "" {
 			extra["plugin"] = plugin
-			if opts := clashPluginOpts(m["plugin-opts"]); opts != "" {
+			if opts := clashPluginOpts(plugin, m["plugin-opts"]); opts != "" {
 				extra["plugin_opts"] = opts
 			}
 		}
@@ -648,13 +681,24 @@ func clashTransport(m map[string]any) map[string]any {
 		}
 		return transportFromParams("grpc", "", "", svc)
 	case "h2", "http":
+		optsKey := "h2-opts"
+		if strings.ToLower(yamlStr(m["network"])) == "http" {
+			optsKey = "http-opts"
+		}
 		path, host := "", ""
-		if opts, ok := m["h2-opts"].(map[string]any); ok {
-			path = yamlStr(opts["path"])
-			if hosts, ok := opts["host"].([]any); ok && len(hosts) > 0 {
-				host = yamlStr(hosts[0])
+		if opts, ok := m[optsKey].(map[string]any); ok {
+			path = yamlFirst(opts["path"])
+			if optsKey == "http-opts" {
+				if headers, ok := opts["headers"].(map[string]any); ok {
+					for k, v := range headers {
+						if strings.EqualFold(k, "host") {
+							host = yamlFirst(v)
+							break
+						}
+					}
+				}
 			} else {
-				host = yamlStr(opts["host"])
+				host = yamlFirst(opts["host"])
 			}
 		}
 		return transportFromParams("http", host, path, "")
@@ -662,15 +706,43 @@ func clashTransport(m map[string]any) map[string]any {
 	return nil
 }
 
-func clashPluginOpts(v any) string {
+// clashPluginOpts 把 Clash plugin-opts 翻译成 sing-box 的 plugin_opts 语法。
+// obfs-local 使用 obfs/obfs-host 键名；v2ray-plugin 的布尔项（tls/mux）在 sing-box 中必须是字符串 / 整数。
+func clashPluginOpts(plugin string, v any) string {
 	opts, ok := v.(map[string]any)
-	if !ok {
+	if !ok || len(opts) == 0 {
 		return ""
 	}
 	var parts []string
-	for _, k := range []string{"mode", "host", "path", "tls", "mux"} {
-		if val, exists := opts[k]; exists {
-			parts = append(parts, k+"="+yamlStr(val))
+	switch strings.ToLower(plugin) {
+	case "obfs-local", "simple-obfs", "obfs":
+		if mode := yamlStr(opts["mode"]); mode != "" {
+			parts = append(parts, "obfs="+mode)
+		}
+		if host := yamlStr(opts["host"]); host != "" {
+			parts = append(parts, "obfs-host="+host)
+		}
+	case "v2ray-plugin":
+		if mode := yamlStr(opts["mode"]); mode != "" {
+			parts = append(parts, "mode="+mode)
+		}
+		if host := yamlStr(opts["host"]); host != "" {
+			parts = append(parts, "host="+host)
+		}
+		if path := yamlStr(opts["path"]); path != "" {
+			parts = append(parts, "path="+path)
+		}
+		if truthy(opts["tls"]) {
+			parts = append(parts, "tls=true")
+		}
+		if truthy(opts["mux"]) {
+			parts = append(parts, "mux=1")
+		}
+	default:
+		for _, k := range []string{"mode", "host", "path"} {
+			if val, exists := opts[k]; exists {
+				parts = append(parts, k+"="+yamlStr(val))
+			}
 		}
 	}
 	return strings.Join(parts, ";")
@@ -713,7 +785,7 @@ func transportFromParams(network, host, path, serviceName string) map[string]any
 }
 
 // buildTLSObject 组装 sing-box tls 对象（utls / alpn / insecure / reality 按需填充）。
-func buildTLSObject(sni, fingerprint, alpn string, insecure, reality bool, publicKey, shortID string) map[string]any {
+func buildTLSObject(sni, fingerprint string, alpn []string, insecure, reality bool, publicKey, shortID string) map[string]any {
 	tlsObj := map[string]any{"enabled": true}
 	if sni != "" {
 		tlsObj["server_name"] = sni
@@ -721,8 +793,8 @@ func buildTLSObject(sni, fingerprint, alpn string, insecure, reality bool, publi
 	if insecure {
 		tlsObj["insecure"] = true
 	}
-	if parts := splitList(alpn); len(parts) > 0 {
-		tlsObj["alpn"] = parts
+	if len(alpn) > 0 {
+		tlsObj["alpn"] = alpn
 	}
 	if fingerprint != "" {
 		tlsObj["utls"] = map[string]any{"enabled": true, "fingerprint": fingerprint}
@@ -806,9 +878,13 @@ func GuessRegionFromName(name string) string {
 	}
 	lower := strings.ToLower(name)
 	padded := " " + strings.Join(strings.Fields(lower), " ") + " "
-	tokens := map[string]bool{}
+	tokensLower := map[string]bool{}
+	tokensExact := map[string]bool{}
+	for _, t := range asciiWord.FindAllString(name, -1) {
+		tokensExact[t] = true
+	}
 	for _, t := range asciiToken.FindAllString(lower, -1) {
-		tokens[t] = true
+		tokensLower[t] = true
 	}
 	for _, kw := range regionKeywords {
 		key := strings.ToLower(kw.keyword)
@@ -818,7 +894,14 @@ func GuessRegionFromName(name string) string {
 			}
 			continue
 		}
-		if tokens[key] {
+		// 两字母国家码（US / HK / JP …）只在原样大写时命中，避免 "my"、"no"、"in" 等英文单词误判成 MY / NO / IN。
+		if isASCII(key) && len(key) == 2 {
+			if tokensExact[strings.ToUpper(key)] {
+				return kw.code
+			}
+			continue
+		}
+		if tokensLower[key] {
 			return kw.code
 		}
 	}
@@ -1009,13 +1092,18 @@ func ApplyImportedNodes(gcfg *config.GlobalConfig, vms []*config.VMConfig, parse
 	}
 
 	for _, n := range nodes {
-		if existing, ok := gcfg.ProxyNodes[n.Name]; ok {
+		existing, existed := gcfg.ProxyNodes[n.Name]
+		if existed {
 			n.CreatedAt = existing.CreatedAt
 			if n.Note == "" {
 				n.Note = existing.Note
 			}
-			if n.Role == "" {
+			// 刷新订阅时保留用户手动改过的角色与地区标签（解析器给出的 exit 只是新节点的默认值）。
+			if opts.Role == "" {
 				n.Role = existing.Role
+			}
+			if opts.Region == "" {
+				n.Region = existing.Region
 			}
 			summary.Updated = append(summary.Updated, n.Name)
 		} else {
@@ -1187,6 +1275,33 @@ func yamlStr(v any) string {
 	default:
 		return strings.TrimSpace(fmt.Sprint(t))
 	}
+}
+
+// yamlList 把 YAML 列表（如 alpn: [h2, http/1.1]）、逗号分隔字符串或标量统一转换为字符串切片。
+func yamlList(v any) []string {
+	switch t := v.(type) {
+	case []any:
+		var out []string
+		for _, item := range t {
+			if s := yamlStr(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return t
+	case string:
+		return splitList(t)
+	}
+	return nil
+}
+
+// yamlFirst 取列表首元素或标量本身（Clash 的 path / host 既可能是字符串也可能是单元素列表）。
+func yamlFirst(v any) string {
+	if list := yamlList(v); len(list) > 0 {
+		return list[0]
+	}
+	return ""
 }
 
 func truthy(v any) bool {

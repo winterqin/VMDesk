@@ -505,10 +505,10 @@ func ListVMs(p config.Paths) ([]*VMStatus, error) {
 }
 
 // ListVMConfigs 返回全部实例的持久化配置（用于检查节点 / 线路引用关系）。
-func ListVMConfigs(p config.Paths) []*config.VMConfig {
+func ListVMConfigs(p config.Paths) ([]*config.VMConfig, error) {
 	list, err := ListVMs(p)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []*config.VMConfig
 	for _, st := range list {
@@ -516,7 +516,7 @@ func ListVMConfigs(p config.Paths) []*config.VMConfig {
 			out = append(out, st.Config)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // CloneVM 从已有已关机实例克隆出新的独立差分实例（生成独立 MAC / SMBIOS / 共享目录）。

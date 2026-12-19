@@ -962,7 +962,11 @@ func (c cliContext) cmdProxyImport(args []string) error {
 	if err != nil {
 		return err
 	}
-	summary, err := proxy.ApplyImportedNodes(gcfg, qemu.ListVMConfigs(c.paths), parsed, proxy.ImportOptions{
+	vmCfgs, vmErr := qemu.ListVMConfigs(c.paths)
+	if vmErr != nil && *prune {
+		return fmt.Errorf("cannot check node references before --prune: %w", vmErr)
+	}
+	summary, err := proxy.ApplyImportedNodes(gcfg, vmCfgs, parsed, proxy.ImportOptions{
 		Role:     *role,
 		Tag:      *tag,
 		Region:   *region,

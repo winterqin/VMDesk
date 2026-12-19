@@ -253,6 +253,26 @@ func TestDaemonProxySubscriptionImportAndParse(t *testing.T) {
 	if resp.StatusCode != 400 {
 		t.Fatalf("expected 400 for HTML body, got %d", resp.StatusCode)
 	}
+
+	// 6. A real node named "parse" must remain creatable and deletable.
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/nodes", map[string]any{
+		"name": "parse", "type": "socks5", "server": "203.0.113.70", "port": 1080,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("create node named parse failed: %d", resp.StatusCode)
+	}
+	resp, out = doJSON(t, http.MethodDelete, ts.URL+"/api/proxy/nodes/parse", nil)
+	if resp.StatusCode != 200 || out["removed"] != "parse" {
+		t.Fatalf("delete node named parse failed (%d): %+v", resp.StatusCode, out)
+	}
+
+	// POST /api/proxy/nodes/parse remains reserved for share-link parsing.
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/nodes/parse", map[string]any{
+		"link": "trojan://pw-x@parse.example.net:443#parse-check",
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("parse endpoint broken after node named parse: %d %+v", resp.StatusCode, out)
+	}
 }
 
 func TestDaemonProxySubscriptionFetchesURL(t *testing.T) {
