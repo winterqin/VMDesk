@@ -52,6 +52,10 @@ var (
 	asciiToken   = regexp.MustCompile(`[a-z0-9]+`)
 	asciiWord    = regexp.MustCompile(`[A-Za-z0-9]+`)
 	importTagRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+	// 这些两字母国家码也是常见英文词，小写时只在明确的大写代码形式下命中。
+	ambiguousRegionCodes = map[string]bool{
+		"AT": true, "ID": true, "IT": true, "LA": true, "MY": true, "NO": true, "US": true,
+	}
 )
 
 // ParsedSubscription 描述一次订阅 / 链接列表解析结果。
@@ -894,9 +898,16 @@ func GuessRegionFromName(name string) string {
 			}
 			continue
 		}
-		// 两字母国家码（US / HK / JP …）只在原样大写时命中，避免 "my"、"no"、"in" 等英文单词误判成 MY / NO / IN。
+		// 有歧义的两字母代码按原样大写匹配，避免 "My" / "No" 误判；sg、hk 等无歧义代码仍兼容小写节点名。
 		if isASCII(key) && len(key) == 2 {
-			if tokensExact[strings.ToUpper(key)] {
+			upper := strings.ToUpper(key)
+			if ambiguousRegionCodes[upper] {
+				if tokensExact[upper] {
+					return kw.code
+				}
+				continue
+			}
+			if tokensLower[key] {
 				return kw.code
 			}
 			continue
@@ -1102,7 +1113,7 @@ func ApplyImportedNodes(gcfg *config.GlobalConfig, vms []*config.VMConfig, parse
 			if opts.Role == "" {
 				n.Role = existing.Role
 			}
-			if opts.Region == "" {
+			if opts.Region == "" && existing.Region != "" {
 				n.Region = existing.Region
 			}
 			summary.Updated = append(summary.Updated, n.Name)
@@ -1298,8 +1309,21 @@ func yamlList(v any) []string {
 
 // yamlFirst 取列表首元素或标量本身（Clash 的 path / host 既可能是字符串也可能是单元素列表）。
 func yamlFirst(v any) string {
-	if list := yamlList(v); len(list) > 0 {
-		return list[0]
+	switch t := v.(type) {
+	case []any:
+		for _, item := range t {
+			if s := yamlStr(item); s != "" {
+				return s
+			}
+		}
+	case []string:
+		for _, item := range t {
+			if item != "" {
+				return item
+			}
+		}
+	default:
+		return yamlStr(v)
 	}
 	return ""
 }

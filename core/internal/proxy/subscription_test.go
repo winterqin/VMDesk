@@ -487,6 +487,8 @@ func TestGuessRegionFromName(t *testing.T) {
 		"🇯🇵 东京 01":       "JP",
 		"US-01":          "US",
 		"premium-SG-01":  "SG",
+		"sg-01":          "SG",
+		"hk-01":          "HK",
 		"Tokyo Premium":  "JP",
 		"Hong Kong 02":   "HK",
 		"node-a":         "",
@@ -497,6 +499,15 @@ func TestGuessRegionFromName(t *testing.T) {
 		if got := GuessRegionFromName(name); got != want {
 			t.Fatalf("GuessRegionFromName(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestYAMLFirstPreservesScalarCommas(t *testing.T) {
+	if got := yamlFirst("/ws?a=1,2"); got != "/ws?a=1,2" {
+		t.Fatalf("scalar was split on comma: %q", got)
+	}
+	if got := yamlFirst([]any{"/api", "/other"}); got != "/api" {
+		t.Fatalf("first list item not returned: %q", got)
 	}
 }
 
@@ -599,6 +610,22 @@ func TestApplyImportedNodes(t *testing.T) {
 	}
 	if _, ok := gcfg.ProxyNodes["sub-🇭🇰|香港-01"]; ok {
 		t.Fatalf("stale node was not pruned")
+	}
+}
+
+func TestApplyImportedNodesPreservesParsedRegionWhenExistingEmpty(t *testing.T) {
+	gcfg := &config.GlobalConfig{
+		ProxyNodes:    map[string]config.ProxyNode{"sub-node": {Name: "sub-node", Role: "relay"}},
+		ProxyProfiles: map[string]config.ProxyProfile{},
+	}
+	parsed := &ParsedSubscription{Nodes: []config.ProxyNode{{
+		Name: "node", Type: "trojan", Server: "a.example.net", Port: 443, Password: "pw", Role: "exit", Region: "JP",
+	}}}
+	if _, err := ApplyImportedNodes(gcfg, nil, parsed, ImportOptions{Tag: "sub"}); err != nil {
+		t.Fatalf("ApplyImportedNodes: %v", err)
+	}
+	if n := gcfg.ProxyNodes["sub-node"]; n.Region != "JP" || n.Role != "relay" {
+		t.Fatalf("parsed region should survive when existing region is empty: %+v", n)
 	}
 }
 
