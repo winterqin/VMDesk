@@ -110,6 +110,8 @@ Confirm:
 
 **Runtime lock**: while a VM is running or starting, changing the proxy profile / exit IP / Kill Switch, timezone, locale, `region_tag`, CPU, or memory is rejected (`409 Conflict`). Only display settings stay live-editable. Never retry with a force flag—stop the VM, change the config, then start it again to re-run egress matching and Guest sync.
 
+**Auto-alignment requires the daemon**: pre-boot egress matching and Guest sync run inside `vmdesk daemon`. `vmdesk vm start` uses the daemon automatically when `/api/health` responds; if it falls back to the offline direct-start path, `exit_sync` is absent and identity stays as stored. Check `GET /api/health` (or start `vmdesk daemon`) before relying on auto-alignment.
+
 ### 4. Host Folder Mounts & Clipboard Policy
 
 Each VM defaults to its own isolated directory (`shared/<vm>` -> `/mnt/host`) and independent clipboard channel (never shared across VMs):
