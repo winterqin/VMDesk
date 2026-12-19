@@ -236,7 +236,7 @@
       'cmp.r2c4': '△ App-Level Only',
       'cmp.r2c5': '✕ Manual Router VM',
       'cmp.r3': 'Egress-matched identity (pre-boot tz/locale) + runtime lock + Kill Switch',
-      'cmp.r3v': '✓ One-Click / CLI',
+      'cmp.r3v': '✓ Built-in',
       'cmp.r3c4': '△ Stale Sockets',
       'cmp.r4': 'Consistent hardware profile (MAC / SMBIOS / SSD)',
       'cmp.r4v': '✓ Automated',
@@ -499,7 +499,6 @@
           locale: 'en_SG.UTF-8',
           region: 'SG',
         },
-        exit_sync_warning: '',
       },
     },
     template: {

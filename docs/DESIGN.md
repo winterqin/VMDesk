@@ -67,7 +67,7 @@
 | `core/internal/qemu/` | QEMU 命令行构建、硬件画像参数、QMP 控制与进程生命周期 |
 | `core/internal/desktop/` | 一键安装轻量 XFCE4 + TigerVNC + 中文字体 + Guest Agent |
 | `core/internal/netgw/` | 每 VM 独立 `gVisor netstack` L2 虚拟网关、ARP/DHCP、远端 DNS 与内网隔离 |
-| `core/internal/proxy/` | `sing-box` 配置生成、单/双跳代理启动、端到端测速与热切管理 |
+| `core/internal/proxy/` | `sing-box` 配置生成、单/双跳代理启动、端到端测速与出口探测（ISO-2 国家码 / 时区，含国家 → Locale 匹配） |
 | `core/internal/share/` | 按 VM 独立沙箱 SFTP 服务与 Guest `sshfs` 挂载同步 |
 | `core/internal/clipboard/` | 按 VM 令牌隔离的三档剪贴板中继通道 |
 | `core/internal/vncproxy/` | RFB/VNC <-> WebSocket 透明代理桥接 |

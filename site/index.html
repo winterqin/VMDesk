@@ -403,8 +403,8 @@
           </div>
           <div class="eng-card">
             <span class="eng-num mono">03</span>
-            <h3 data-i18n="eng3.title">原子热切与旧会话清零</h3>
-            <p data-i18n="eng3.desc">运行中切换 Proxy Profile 时，原子替换 sing-box 并瞬间踢断网关全部旧活跃连接；代理离线则 Kill Switch 直接熔断丢包。</p>
+            <h3 data-i18n="eng3.title">出口联动身份与运行态锁定</h3>
+            <p data-i18n="eng3.desc">每次开机前经本 VM 虚拟网关探测真实出口 IP，按出口时区与国家码自动匹配并持久化时区、Locale 与地区标签，SSH 就绪后幂等同步进 Guest；运行中锁定线路与身份配置（409），代理离线则 Kill Switch 直接熔断丢包。</p>
           </div>
           <div class="eng-card">
             <span class="eng-num mono">04</span>
@@ -505,8 +505,8 @@
                 <td><span class="no" data-i18n="cmp.r2c5">✕ 需手动组网</span></td>
               </tr>
               <tr>
-                <td data-i18n="cmp.r3">运行中热切线路 + 清旧连接 + Kill Switch</td>
-                <td class="col-vmdesk"><span class="yes" data-i18n="cmp.r3v">✓ 一键 / CLI</span></td>
+                <td data-i18n="cmp.r3">出口联动身份（开机前自动对齐）+ 运行态锁配置 + Kill Switch</td>
+                <td class="col-vmdesk"><span class="yes" data-i18n="cmp.r3v">✓ 原生内置</span></td>
                 <td><span class="no">✕</span></td>
                 <td><span class="no">✕</span></td>
                 <td><span class="warn" data-i18n="cmp.r3c4">△ 易留旧连接</span></td>
@@ -592,7 +592,7 @@ vmdesk vm create sandbox-a --image ubuntu-24.04 --cpus 4 --memory 4096 --tz UTC 
 vmdesk vm create sandbox-b --image ubuntu-24.04 --cpus 4 --memory 4096 --tz America/New_York --json
 vmdesk vm start sandbox-a --wait-ssh --json
 
-<span class="c-cmt" data-i18n="code.cli3"># 3. 编排双跳代理线路 Profile、端到端测速并热切生效（含 Kill Switch）</span>
+<span class="c-cmt" data-i18n="code.cli3"># 3. 编排双跳代理线路 Profile、端到端测速，关机绑定后开机自动对齐出口时区/语言</span>
 vmdesk proxy node add relay-gw --role relay --type socks5 --server &lt;RELAY_HOST&gt; --port 1080 --json
 vmdesk proxy node add exit-a   --role exit  --type socks5 --server &lt;EXIT_HOST&gt;  --port 1080 --json
 vmdesk proxy profile add route-a --relay relay-gw --exit exit-a --json

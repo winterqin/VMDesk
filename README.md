@@ -214,7 +214,7 @@ pnpm dev
 
 - [x] **Stage 1**：QEMU + WHPX/TCG 自适应引擎、纯净镜像拉取校验、纯 Go ISO9660 `cloud-init`、硬件画像一致性与核心 CLI
 - [x] **Stage 2**：Electron + React 多标签桌面端、内嵌 noVNC、一键 XFCE4 桌面部署、按 VM 沙箱 SFTP 与令牌剪贴板隔离
-- [x] **Stage 3**：每 VM 独立 `gVisor netstack` L2 虚拟网关 + `sing-box` 单/双跳代理、Proxy Profile 端到端测速、原子热切与 Kill Switch
+- [x] **Stage 3**：每 VM 独立 `gVisor netstack` L2 虚拟网关 + `sing-box` 单/双跳代理、Proxy Profile 端到端测速、开机前出口对齐 / 运行态锁定与 Kill Switch
 - [ ] **Stage 4（规划中）**：远程 SSH 隧道跨机操控远端 VMDesk、每 VM 独立 WebSocket 音频流、QMP 内存快照秒级休眠唤醒、代理订阅批量导入与一键脱敏诊断包（欢迎在 [GitHub Issues](https://github.com/winterqin/VMDesk/issues) 追踪与建议）
 
 ---
