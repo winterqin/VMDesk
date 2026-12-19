@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -281,12 +282,14 @@ func TestDaemonVMConfigAndProxyProfileBinding(t *testing.T) {
 	}
 	t.Cleanup(func() { config.RemoveVMRuntime(p, "sandbox-a") })
 
-	// Proxy update must be rejected with 409 Conflict
-	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/proxy", config.VMProxyConfig{
-		Mode: "system",
-	})
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 Conflict when updating proxy on running VM, got %d", resp.StatusCode)
+	// Proxy update must be rejected with 409 Conflict (both PUT and POST)
+	for _, method := range []string{http.MethodPut, http.MethodPost} {
+		resp, _ = doJSON(t, method, ts.URL+"/api/vms/sandbox-a/proxy", config.VMProxyConfig{
+			Mode: "system",
+		})
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict for %s /proxy on running VM, got %d", method, resp.StatusCode)
+		}
 	}
 
 	// Identity & hardware updates must be rejected with 409 Conflict
@@ -329,7 +332,6 @@ func (m *mockGatewayCtrl) EnsureGateway(*config.VMConfig, *config.GlobalConfig) 
 }
 func (m *mockGatewayCtrl) BindHostForwards(string, int, int, int) error             { return nil }
 func (m *mockGatewayCtrl) SetSharePort(string, int)                                 {}
-func (m *mockGatewayCtrl) HotSwitch(*config.VMConfig, *config.GlobalConfig) (int, error) { return 0, nil }
 func (m *mockGatewayCtrl) ProbeExit(string) (config.ProxyTestResult, error) {
 	m.probeCalls++
 	return m.probeRes, m.probeErr
@@ -387,5 +389,60 @@ func TestDaemonStartPreBootExitAutoMatchAndCleanup(t *testing.T) {
 	if saved.Timezone != "America/Los_Angeles" || saved.Locale != "en_US.UTF-8" || saved.RegionTag != "US" {
 		t.Fatalf("expected pre-boot exit match US/America/Los_Angeles/en_US.UTF-8, got region=%q tz=%q locale=%q",
 			saved.RegionTag, saved.Timezone, saved.Locale)
+	}
+
+	// System mode must NOT call ProbeExit
+	mgw.probeCalls = 0
+	sysVM := &config.VMConfig{Name: "sys-vm", CPUs: 2, MemoryMB: 2048, Timezone: "UTC", Locale: "en_US.UTF-8", Proxy: config.VMProxyConfig{Mode: "system"}}
+	_ = config.SaveVMConfig(p, sysVM)
+	_, _ = doJSON(t, http.MethodPost, ts.URL+"/api/vms/sys-vm/start", map[string]any{})
+	if mgw.probeCalls != 0 {
+		t.Fatalf("expected system mode not to call ProbeExit, got %d", mgw.probeCalls)
+	}
+
+	// ProfileName referencing a relay profile must resolve effMode and invoke ProbeExit
+	gcfg, _ := config.LoadGlobalConfig(p)
+	gcfg.ProxyProfiles["id-route"] = config.ProxyProfile{Name: "id-route", Mode: "relay", RelayNode: "r1", ExitNode: "e1"}
+	_ = config.SaveGlobalConfig(p, gcfg)
+	profVM := &config.VMConfig{Name: "prof-vm", CPUs: 2, MemoryMB: 2048, Timezone: "UTC", Locale: "en_US.UTF-8", Proxy: config.VMProxyConfig{ProfileName: "id-route"}}
+	_ = config.SaveVMConfig(p, profVM)
+	mgw.probeCalls = 0
+	mgw.probeRes = config.ProxyTestResult{OK: true, IP: "203.0.113.10", Country: "ID", Timezone: "Asia/Jakarta"}
+	_, _ = doJSON(t, http.MethodPost, ts.URL+"/api/vms/prof-vm/start", map[string]any{})
+	if mgw.probeCalls != 1 {
+		t.Fatalf("expected ProfileName relay mode to call ProbeExit, got %d", mgw.probeCalls)
+	}
+	savedProf, _ := config.LoadVMConfig(p, "prof-vm")
+	if savedProf.RegionTag != "ID" || savedProf.Timezone != "Asia/Jakarta" || savedProf.Locale != "id_ID.UTF-8" {
+		t.Fatalf("unexpected profile exit match: region=%q tz=%q loc=%q", savedProf.RegionTag, savedProf.Timezone, savedProf.Locale)
+	}
+
+	// ProbeExit failure preserves existing timezone/locale/region_tag
+	mgw.probeRes = config.ProxyTestResult{OK: false, Error: "upstream timeout"}
+	mgw.probeErr = fmt.Errorf("upstream timeout")
+	failVM := &config.VMConfig{Name: "fail-probe-vm", CPUs: 2, MemoryMB: 2048, Timezone: "Europe/London", Locale: "en_GB.UTF-8", RegionTag: "GB", Proxy: config.VMProxyConfig{Mode: "direct", ExitNode: "e1"}}
+	_ = config.SaveVMConfig(p, failVM)
+	_, _ = doJSON(t, http.MethodPost, ts.URL+"/api/vms/fail-probe-vm/start", map[string]any{})
+	savedFail, _ := config.LoadVMConfig(p, "fail-probe-vm")
+	if savedFail.Timezone != "Europe/London" || savedFail.Locale != "en_GB.UTF-8" || savedFail.RegionTag != "GB" {
+		t.Fatalf("expected existing identity preserved when ProbeExit fails, got %+v", savedFail)
+	}
+
+	// Concurrent proxy/config update while VM is in startingVMs must return 409 Conflict
+	d.mu.Lock()
+	d.startingVMs["fail-probe-vm"] = true
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.startingVMs, "fail-probe-vm")
+		d.mu.Unlock()
+	}()
+	cResp, _ := doJSON(t, http.MethodPut, ts.URL+"/api/vms/fail-probe-vm/proxy", config.VMProxyConfig{Mode: "system"})
+	if cResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for /proxy while VM is starting, got %d", cResp.StatusCode)
+	}
+	cResp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/fail-probe-vm/config", map[string]any{"timezone": "UTC"})
+	if cResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for /config timezone while VM is starting, got %d", cResp.StatusCode)
 	}
 }

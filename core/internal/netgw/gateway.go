@@ -138,7 +138,7 @@ func (m *Manager) ProbeExit(vmName string) (config.ProxyTestResult, error) {
 	if r == nil {
 		return config.ProxyTestResult{}, fmt.Errorf("proxy runner for %q not initialized", vmName)
 	}
-	res := proxy.ProbeRunnerExit(r, 8*time.Second)
+	res := proxy.ProbeRunnerExitCtx(r, 8*time.Second, false)
 	if !res.OK {
 		return res, fmt.Errorf("%s", res.Error)
 	}

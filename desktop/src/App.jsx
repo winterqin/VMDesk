@@ -254,18 +254,22 @@ export default function App() {
   }, [selectedVM?.name, selectedVM?.state, selectedVM?.config?.clipboard?.mode]);
 
   async function handleStart(name) {
-    setBusyMsg(`正在启动 ${name}（含开机前出口检测与时区/语言匹配）...`);
+    const target = vms.find((v) => v.name === name);
+    const willProbeExit =
+      !!target?.config?.proxy?.profile_name ||
+      ['direct', 'relay'].includes(target?.config?.proxy?.mode);
+    setBusyMsg(willProbeExit ? `正在启动 ${name}（开机前检测出口并对齐时区/语言）...` : `正在启动 ${name}...`);
     setBootSeconds(0);
     setDesktopReadyMap((p) => ({ ...p, [name]: false }));
     try {
       const res = await api.startVM(name, { wait_ssh: false });
       await refreshAll();
       setReconnectNonce((n) => n + 1);
-      if (res?.exit_sync?.matched) {
-        const es = res.exit_sync;
-        notify(`已按出口 ${es.ip} (${es.country}) 自动匹配时区 ${es.timezone} · 语言 ${es.locale}，正在启动桌面`);
-      } else if (res?.exit_sync_warning) {
+      if (res?.exit_sync_warning) {
         notify(`${res.exit_sync_warning}，正在启动 ${name}`);
+      } else if (res?.exit_sync?.matched) {
+        const es = res.exit_sync;
+        notify(`已按出口 ${es.ip}${es.country ? ` (${es.country})` : ''} 自动匹配时区 ${es.timezone} · 语言 ${es.locale}，正在启动桌面`);
       } else {
         notify(`已启动 ${name}，桌面就绪后将自动显示`);
       }

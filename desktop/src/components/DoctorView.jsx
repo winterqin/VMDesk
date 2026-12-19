@@ -40,8 +40,8 @@ export default function DoctorView({ doctor, onRefresh }) {
     },
     {
       k: 'proxy',
-      title: '运行中热切换「中转 → 出口」双层代理',
-      cmd: `E:\\VMDesk\\bin\\vmdesk.exe proxy set work-us --mode relay --relay hk-relay --exit us-exit --kill-switch --json`,
+      title: '关机后切换「中转 → 出口」双层代理（下次开机前自动匹配出口时区/语言）',
+      cmd: `E:\\VMDesk\\bin\\vmdesk.exe proxy set work-us --mode relay --relay relay-a --exit exit-a --kill-switch --json`,
     },
   ];
 

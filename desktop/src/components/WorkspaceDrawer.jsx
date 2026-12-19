@@ -160,6 +160,10 @@ export default function WorkspaceDrawer({
 
   const profileList = Object.values(proxyProfiles || {}).sort((a, b) => a.name.localeCompare(b.name));
   const isRunning = vm.state === 'running';
+  const boundProfile = selectedProfile ? proxyProfiles?.[selectedProfile] : null;
+  const effectiveProxyMode = boundProfile?.mode || vm.config.proxy?.mode || 'system';
+  // 仅 direct/relay 代理模式会在开机前检测出口并自动对齐时区/语言，系统直连不参与
+  const autoMatchOnBoot = effectiveProxyMode === 'direct' || effectiveProxyMode === 'relay';
 
   async function applyProxyProfile(profName, nextKillSwitch = killSwitch) {
     if (isRunning) {
@@ -217,7 +221,7 @@ export default function WorkspaceDrawer({
       } else {
         notify(
           profName
-            ? `已切换至代理线路「${profName}」（断开旧连接 ${res.closed_old_connections || 0} 条）`
+            ? `已切换至代理线路「${profName}」（下次开机前自动匹配出口时区与语言）`
             : '已切换为系统直连'
         );
       }
@@ -520,7 +524,9 @@ export default function WorkspaceDrawer({
                 启用 Kill Switch（代理断线立即阻断，绝不漏宿主机真实 IP）
               </label>
               <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                每次开机前会自动检测所选代理出口 IP，并按出口国家自动匹配时区、语言与地区标签同步进系统。
+                {autoMatchOnBoot
+                  ? '每次开机前会自动检测所选代理出口 IP，并按出口国家自动匹配时区、语言与地区标签同步进系统。'
+                  : '系统直连模式不检测出口、不自动匹配；选择代理线路后，每次开机前会自动按出口对齐时区、语言与地区标签。'}
               </div>
             </div>
 
@@ -550,7 +556,10 @@ export default function WorkspaceDrawer({
                     <span style={{ color: 'var(--text-muted)' }}>时区匹配</span>
                     {tzMismatch ? (
                       <span className="pill amber">
-                        <Lock size={11} /> 已锁定（下次开机自动匹配 {ipInfo.tz}）
+                        {isRunning && <Lock size={11} />}
+                        {autoMatchOnBoot
+                          ? `${isRunning ? '已锁定（' : ''}下次开机自动匹配 ${ipInfo.tz}${isRunning ? '）' : ''}`
+                          : '系统直连不自动匹配，请关机后手动设置'}
                       </span>
                     ) : (
                       <span className="pill green">

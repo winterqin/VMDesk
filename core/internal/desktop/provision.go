@@ -419,11 +419,11 @@ fi
 # 确保目标 Locale 可用（若未生成则按需调用 locale-gen；缺失定义文件时回退 en_US.UTF-8 避免破坏终端与桌面）
 EFFECTIVE_LOC="$TARGET_LOC"
 LOC_NORM="$(printf '%%s' "$TARGET_LOC" | tr '[:upper:]' '[:lower:]' | sed 's/utf-8/utf8/')"
-if ! locale -a 2>/dev/null | tr '[:upper:]' '[:lower:]' | grep -qx "$LOC_NORM"; then
+if ! locale -a 2>/dev/null | tr '[:upper:]' '[:lower:]' | grep -qFx "$LOC_NORM"; then
   if command -v locale-gen >/dev/null 2>&1; then
     sudo locale-gen "$TARGET_LOC" >/dev/null 2>&1 || true
   fi
-  if ! locale -a 2>/dev/null | tr '[:upper:]' '[:lower:]' | grep -qx "$LOC_NORM"; then
+  if ! locale -a 2>/dev/null | tr '[:upper:]' '[:lower:]' | grep -qFx "$LOC_NORM"; then
     EFFECTIVE_LOC="en_US.UTF-8"
     echo "WARN: locale $TARGET_LOC unavailable, keeping $EFFECTIVE_LOC" >&2
   fi
@@ -448,19 +448,32 @@ if [ "$CUR_PROFILE" != "$PROFILE_CONTENT" ]; then
   CHANGED=1
 fi
 
-# 同步更新桌面用户的 ~/.vnc/xstartup 中的 TZ 与 LANG
+# 同步更新桌面用户的 ~/.vnc/xstartup 中的 TZ 与 LANG（仅在内容实际变化时写入并标记 CHANGED=1）
 for xs in /home/*/.vnc/xstartup; do
   [ -f "$xs" ] || continue
-  if grep -q '^export LANG=' "$xs"; then
-    sudo sed -i "s|^export LANG=.*|export LANG=$EFFECTIVE_LOC|" "$xs"
+  XS_OLD="$(cat "$xs")"
+  XS_TMP="$(mktemp)"
+  cp "$xs" "$XS_TMP"
+  if grep -q '^export LANG=' "$XS_TMP"; then
+    sed -i "s|^export LANG=.*|export LANG=$EFFECTIVE_LOC|" "$XS_TMP"
+  elif grep -q '^export XDG_SESSION_TYPE=' "$XS_TMP"; then
+    sed -i "/^export XDG_SESSION_TYPE=/a export LANG=$EFFECTIVE_LOC" "$XS_TMP"
   else
-    sudo sed -i "/^export XDG_SESSION_TYPE=/a export LANG=$EFFECTIVE_LOC" "$xs"
+    sed -i "1a export LANG=$EFFECTIVE_LOC" "$XS_TMP"
   fi
-  if grep -q '^export TZ=' "$xs"; then
-    sudo sed -i "s|^export TZ=.*|export TZ=$TARGET_TZ|" "$xs"
+  if grep -q '^export TZ=' "$XS_TMP"; then
+    sed -i "s|^export TZ=.*|export TZ=$TARGET_TZ|" "$XS_TMP"
   else
-    sudo sed -i "/^export LANG=/a export TZ=$TARGET_TZ" "$xs"
+    sed -i "/^export LANG=/a export TZ=$TARGET_TZ" "$XS_TMP"
   fi
+  XS_NEW="$(cat "$XS_TMP")"
+  if [ "$XS_OLD" != "$XS_NEW" ]; then
+    sudo install -m 755 "$XS_TMP" "$xs"
+    XS_OWNER="$(stat -c '%%U:%%G' "$(dirname "$xs")" 2>/dev/null || true)"
+    if [ -n "$XS_OWNER" ]; then sudo chown "$XS_OWNER" "$xs" || true; fi
+    CHANGED=1
+  fi
+  rm -f "$XS_TMP"
 done
 
 if [ "$CHANGED" = "1" ]; then

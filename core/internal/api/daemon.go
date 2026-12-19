@@ -28,7 +28,6 @@ type GatewayController interface {
 	EnsureGateway(vm *config.VMConfig, gcfg *config.GlobalConfig) (gatewayPort int, gatewayIP string, err error)
 	BindHostForwards(vmName string, sshPort, desktopVNC, agentPort int) error
 	SetSharePort(vmName string, sharePort int)
-	HotSwitch(vm *config.VMConfig, gcfg *config.GlobalConfig) (int, error)
 	ProbeExit(vmName string) (config.ProxyTestResult, error)
 	StopGateway(vmName string)
 	Stats(vmName string) map[string]any
@@ -55,6 +54,7 @@ type Daemon struct {
 	shares        map[string]*share.Server
 	jobs          map[string]*JobStatus
 	vncReadyCache map[string]string
+	startingVMs   map[string]bool
 }
 
 func NewDaemon(p config.Paths, addr string, gw GatewayController) *Daemon {
@@ -69,6 +69,7 @@ func NewDaemon(p config.Paths, addr string, gw GatewayController) *Daemon {
 		shares:        map[string]*share.Server{},
 		jobs:          map[string]*JobStatus{},
 		vncReadyCache: map[string]string{},
+		startingVMs:   map[string]bool{},
 	}
 }
 
@@ -350,6 +351,22 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 			WaitSSH bool   `json:"wait_ssh"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		// 防止启动（含出口探测）期间与并发 /proxy 或 /config 修改发生 TOCTOU 竞态
+		d.mu.Lock()
+		if d.startingVMs[name] {
+			d.mu.Unlock()
+			writeErr(w, 409, fmt.Errorf("虚拟机正在启动中，请稍候再试"))
+			return
+		}
+		d.startingVMs[name] = true
+		d.mu.Unlock()
+		defer func() {
+			d.mu.Lock()
+			delete(d.startingVMs, name)
+			d.mu.Unlock()
+		}()
+
 		vm, err := config.LoadVMConfig(d.paths, name)
 		if err != nil {
 			writeErr(w, 404, err)
@@ -362,7 +379,9 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 		createdGateway := false
 
 		if d.gwCtrl != nil {
+			d.cfgMu.Lock()
 			gcfg, gLoadErr := config.LoadGlobalConfig(d.paths)
+			d.cfgMu.Unlock()
 			if gLoadErr == nil {
 				// 关机状态下重新启动时，先释放可能残留的旧网关，确保使用最新代理配置与干净 DNS 缓存
 				if !alreadyRunning {
@@ -387,31 +406,41 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 					probeRes, perr := d.gwCtrl.ProbeExit(name)
 					if perr == nil && probeRes.OK {
 						updated := false
+						persistFailed := false
 						tz := strings.TrimSpace(probeRes.Timezone)
-						if config.IsSafeTimezone(tz) {
+						if config.IsSafeTimezone(tz) && tz != vm.Timezone {
 							vm.Timezone = tz
 							updated = true
 						}
 						country := strings.ToUpper(strings.TrimSpace(probeRes.Country))
 						if country != "" && config.IsSafeRegionTag(country) {
-							vm.RegionTag = country
-							vm.Locale = proxy.MatchLocaleForCountry(country)
-							updated = true
+							loc := proxy.MatchLocaleForCountry(country)
+							if country != vm.RegionTag {
+								vm.RegionTag = country
+								updated = true
+							}
+							if loc != vm.Locale {
+								vm.Locale = loc
+								updated = true
+							}
 						}
 						if updated {
 							if serr := config.SaveVMConfig(d.paths, vm); serr != nil {
+								persistFailed = true
 								exitSyncWarning = fmt.Sprintf("save matched tz/locale failed: %v", serr)
 							}
 						}
 						exitSync = map[string]any{
-							"matched":  true,
-							"ip":       probeRes.IP,
-							"country":  probeRes.Country,
-							"city":     probeRes.City,
-							"org":      probeRes.Org,
-							"timezone": vm.Timezone,
-							"locale":   vm.Locale,
-							"region":   vm.RegionTag,
+							"matched":   true,
+							"changed":   updated,
+							"persisted": !persistFailed,
+							"ip":        probeRes.IP,
+							"country":   probeRes.Country,
+							"city":      probeRes.City,
+							"org":       probeRes.Org,
+							"timezone":  vm.Timezone,
+							"locale":    vm.Locale,
+							"region":    vm.RegionTag,
 						}
 					} else if perr != nil {
 						exitSyncWarning = fmt.Sprintf("开机前出口检测失败（沿用已有配置 %s / %s）: %v", vm.Timezone, vm.Locale, perr)
@@ -431,7 +460,8 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 		if err != nil {
-			if createdGateway && d.gwCtrl != nil {
+			// 仅当 QEMU 确实未在运行时才清理网关，避免 WaitSSH/QMP 超时误拆掉运行中 VM 的网络栈
+			if createdGateway && d.gwCtrl != nil && rt == nil && !qemu.IsRunning(d.paths, name) {
 				d.gwCtrl.StopGateway(name)
 			}
 			writeErr(w, 500, err)
@@ -442,8 +472,10 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 		d.mu.Unlock()
 		vmSnap := *vm
 		syncGuest := func() {
-			if _, serr := desktop.SyncGuestTimezoneAndLocale(d.paths, &vmSnap); serr == nil {
-				// 桌面若因时区/语言切换而重启，刷新就绪缓存使前端重新探测
+			if changed, serr := desktop.SyncGuestTimezoneAndLocale(d.paths, &vmSnap); serr != nil {
+				fmt.Fprintf(os.Stderr, "warn: sync guest tz/locale for %s failed: %v\n", name, serr)
+			} else if changed {
+				// 桌面因时区/语言切换而重启，刷新就绪缓存使前端重新探测
 				d.mu.Lock()
 				delete(d.vncReadyCache, name)
 				d.mu.Unlock()
@@ -1090,13 +1122,17 @@ func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, na
 	}
 
 	isRunning := qemu.IsRunning(d.paths, name)
+	d.mu.Lock()
+	isStarting := d.startingVMs[name]
+	d.mu.Unlock()
+	isLocked := isRunning || isStarting
 	if req.CPUs != nil {
 		if *req.CPUs < 1 || *req.CPUs > 16 {
 			writeErr(w, 400, fmt.Errorf("invalid cpus %d: must be 1..16", *req.CPUs))
 			return
 		}
-		if isRunning && *req.CPUs != vm.CPUs {
-			writeErr(w, 409, fmt.Errorf("虚拟机运行中，已锁定 CPU 核数，请先关机后再修改"))
+		if isLocked && *req.CPUs != vm.CPUs {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定 CPU 核数，请先关机后再修改"))
 			return
 		}
 		vm.CPUs = *req.CPUs
@@ -1106,8 +1142,8 @@ func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, na
 			writeErr(w, 400, fmt.Errorf("invalid memory_mb %d: must be 1024..32768", *req.MemoryMB))
 			return
 		}
-		if isRunning && *req.MemoryMB != vm.MemoryMB {
-			writeErr(w, 409, fmt.Errorf("虚拟机运行中，已锁定内存大小，请先关机后再修改"))
+		if isLocked && *req.MemoryMB != vm.MemoryMB {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定内存大小，请先关机后再修改"))
 			return
 		}
 		vm.MemoryMB = *req.MemoryMB
@@ -1118,8 +1154,8 @@ func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, na
 			writeErr(w, 400, fmt.Errorf("invalid timezone %q", tz))
 			return
 		}
-		if isRunning && tz != vm.Timezone {
-			writeErr(w, 409, fmt.Errorf("虚拟机运行中，已锁定系统时区，请先关机后再修改"))
+		if isLocked && tz != vm.Timezone {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定系统时区，请先关机后再修改"))
 			return
 		}
 		vm.Timezone = tz
@@ -1130,8 +1166,8 @@ func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, na
 			writeErr(w, 400, fmt.Errorf("invalid locale %q", loc))
 			return
 		}
-		if isRunning && loc != vm.Locale {
-			writeErr(w, 409, fmt.Errorf("虚拟机运行中，已锁定系统语言，请先关机后再修改"))
+		if isLocked && loc != vm.Locale {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定系统语言，请先关机后再修改"))
 			return
 		}
 		vm.Locale = loc
@@ -1142,8 +1178,8 @@ func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, na
 			writeErr(w, 400, fmt.Errorf("invalid region_tag %q", tag))
 			return
 		}
-		if isRunning && tag != vm.RegionTag {
-			writeErr(w, 409, fmt.Errorf("虚拟机运行中，已锁定地区标签，请先关机后再修改"))
+		if isLocked && tag != vm.RegionTag {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定地区标签，请先关机后再修改"))
 			return
 		}
 		vm.RegionTag = tag
@@ -1328,9 +1364,12 @@ func (d *Daemon) handleVMProxy(w http.ResponseWriter, r *http.Request, name stri
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "proxy": vm.Proxy, "gateway": stats})
 	case http.MethodPut, http.MethodPost:
-		// 严格锁定：运行中禁止修改代理/出口 IP 与 Kill Switch，仅允许关机前修改
-		if qemu.IsRunning(d.paths, name) {
-			writeErr(w, 409, fmt.Errorf("虚拟机运行中，已锁定代理/IP 配置，请先关机后再修改"))
+		// 严格锁定：运行或启动中禁止修改代理/出口 IP 与 Kill Switch，仅允许关机前修改
+		d.mu.Lock()
+		isStarting := d.startingVMs[name]
+		d.mu.Unlock()
+		if qemu.IsRunning(d.paths, name) || isStarting {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定代理/IP 配置，请先关机后再修改"))
 			return
 		}
 		var req config.VMProxyConfig
@@ -1338,7 +1377,9 @@ func (d *Daemon) handleVMProxy(w http.ResponseWriter, r *http.Request, name stri
 			writeErr(w, 400, err)
 			return
 		}
+		d.cfgMu.Lock()
 		gcfg, err := config.LoadGlobalConfig(d.paths)
+		d.cfgMu.Unlock()
 		if err != nil {
 			writeErr(w, 500, err)
 			return
