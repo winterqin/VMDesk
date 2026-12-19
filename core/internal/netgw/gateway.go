@@ -126,6 +126,25 @@ func (m *Manager) StopGateway(vmName string) {
 	}
 }
 
+// ProbeExit 使用指定 VM 已创建的虚拟网关 Runner 真实探测出口 IP、国家与归属时区（启动前自动对齐使用）。
+func (m *Manager) ProbeExit(vmName string) (config.ProxyTestResult, error) {
+	m.mu.Lock()
+	gw := m.gateways[vmName]
+	m.mu.Unlock()
+	if gw == nil {
+		return config.ProxyTestResult{}, fmt.Errorf("gateway for %q not initialized", vmName)
+	}
+	r := gw.runner.Load()
+	if r == nil {
+		return config.ProxyTestResult{}, fmt.Errorf("proxy runner for %q not initialized", vmName)
+	}
+	res := proxy.ProbeRunnerExit(r, 8*time.Second)
+	if !res.OK {
+		return res, fmt.Errorf("%s", res.Error)
+	}
+	return res, nil
+}
+
 func (m *Manager) Stats(vmName string) map[string]any {
 	m.mu.Lock()
 	gw := m.gateways[vmName]

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"vmdesk/internal/config"
@@ -251,5 +252,140 @@ func TestDaemonVMConfigAndProxyProfileBinding(t *testing.T) {
 	})
 	if resp.StatusCode != 400 {
 		t.Fatalf("expected 400 for unknown profile, got %d", resp.StatusCode)
+	}
+
+	// 6. Reject unsafe locale / region_tag
+	for _, badLoc := range []string{"en_US.UTF-8;id", "-l", "en US"} {
+		resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
+			"locale": badLoc,
+		})
+		if resp.StatusCode != 400 {
+			t.Fatalf("expected 400 for unsafe locale %q, got %d", badLoc, resp.StatusCode)
+		}
+	}
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
+		"region_tag": "US;rm -rf /",
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for unsafe region_tag, got %d", resp.StatusCode)
+	}
+
+	// 7. Simulate running VM (current test process PID is alive) -> lock proxy, timezone, locale, region_tag, cpus, memory
+	rt := &config.VMRuntime{
+		PID:       os.Getpid(),
+		AccelUsed: "whpx",
+		StartedAt: config.NowRFC3339(),
+	}
+	if err := config.SaveVMRuntime(p, "sandbox-a", rt); err != nil {
+		t.Fatalf("SaveVMRuntime: %v", err)
+	}
+	t.Cleanup(func() { config.RemoveVMRuntime(p, "sandbox-a") })
+
+	// Proxy update must be rejected with 409 Conflict
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/proxy", config.VMProxyConfig{
+		Mode: "system",
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict when updating proxy on running VM, got %d", resp.StatusCode)
+	}
+
+	// Identity & hardware updates must be rejected with 409 Conflict
+	lockedPayloads := []map[string]any{
+		{"timezone": "Asia/Jakarta"},
+		{"locale": "id_ID.UTF-8"},
+		{"region_tag": "ID"},
+		{"cpus": 8},
+		{"memory_mb": 8192},
+	}
+	for _, body := range lockedPayloads {
+		resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", body)
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict for running VM config change %+v, got %d", body, resp.StatusCode)
+		}
+	}
+
+	// Display-only updates remain allowed while running
+	resp, out = doJSON(t, http.MethodPut, ts.URL+"/api/vms/sandbox-a/config", map[string]any{
+		"display": map[string]any{
+			"quality": "balanced",
+		},
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("expected display update to remain allowed while running, got %d: %+v", resp.StatusCode, out)
+	}
+}
+
+type mockGatewayCtrl struct {
+	probeRes    config.ProxyTestResult
+	probeErr    error
+	ensureCalls int
+	probeCalls  int
+	stopCalls   int
+}
+
+func (m *mockGatewayCtrl) EnsureGateway(*config.VMConfig, *config.GlobalConfig) (int, string, error) {
+	m.ensureCalls++
+	return 19999, "10.88.0.1", nil
+}
+func (m *mockGatewayCtrl) BindHostForwards(string, int, int, int) error             { return nil }
+func (m *mockGatewayCtrl) SetSharePort(string, int)                                 {}
+func (m *mockGatewayCtrl) HotSwitch(*config.VMConfig, *config.GlobalConfig) (int, error) { return 0, nil }
+func (m *mockGatewayCtrl) ProbeExit(string) (config.ProxyTestResult, error) {
+	m.probeCalls++
+	return m.probeRes, m.probeErr
+}
+func (m *mockGatewayCtrl) StopGateway(string)          { m.stopCalls++ }
+func (m *mockGatewayCtrl) Stats(string) map[string]any { return map[string]any{"active": true} }
+
+func TestDaemonStartPreBootExitAutoMatchAndCleanup(t *testing.T) {
+	p := config.NewPaths(t.TempDir())
+	if err := p.EnsureBaseDirs(); err != nil {
+		t.Fatalf("EnsureBaseDirs: %v", err)
+	}
+	mgw := &mockGatewayCtrl{
+		probeRes: config.ProxyTestResult{
+			OK:       true,
+			IP:       "198.51.100.42",
+			Country:  "US",
+			City:     "Los Angeles",
+			Timezone: "America/Los_Angeles",
+		},
+	}
+	d := NewDaemon(p, "127.0.0.1:0", mgw)
+	ts := httptest.NewServer(d.Handler())
+	t.Cleanup(ts.Close)
+
+	vm := &config.VMConfig{
+		Name:      "auto-match-vm",
+		CPUs:      2,
+		MemoryMB:  2048,
+		Timezone:  "Asia/Jakarta",
+		Locale:    "id_ID.UTF-8",
+		RegionTag: "ID",
+		Proxy:     config.VMProxyConfig{Mode: "relay", RelayNode: "r1", ExitNode: "e1", KillSwitch: true, BlockIPv6: true, RemoteDNS: true},
+	}
+	if err := config.SaveVMConfig(p, vm); err != nil {
+		t.Fatalf("SaveVMConfig: %v", err)
+	}
+
+	// Start fails because temp dir has no qemu.exe, which lets us assert pre-boot ProbeExit matched & persisted config AND StopGateway cleaned up!
+	resp, _ := doJSON(t, http.MethodPost, ts.URL+"/api/vms/auto-match-vm/start", map[string]any{})
+	if resp.StatusCode != 500 {
+		t.Fatalf("expected 500 (missing qemu in tempdir), got %d", resp.StatusCode)
+	}
+	if mgw.ensureCalls != 1 || mgw.probeCalls != 1 {
+		t.Fatalf("expected 1 EnsureGateway and 1 ProbeExit call, got ensure=%d probe=%d", mgw.ensureCalls, mgw.probeCalls)
+	}
+	// StopGateway called once before EnsureGateway (clean stale) + once on StartVM failure cleanup
+	if mgw.stopCalls < 2 {
+		t.Fatalf("expected StopGateway cleanup on StartVM failure, got stopCalls=%d", mgw.stopCalls)
+	}
+	saved, err := config.LoadVMConfig(p, "auto-match-vm")
+	if err != nil {
+		t.Fatalf("LoadVMConfig: %v", err)
+	}
+	if saved.Timezone != "America/Los_Angeles" || saved.Locale != "en_US.UTF-8" || saved.RegionTag != "US" {
+		t.Fatalf("expected pre-boot exit match US/America/Los_Angeles/en_US.UTF-8, got region=%q tz=%q locale=%q",
+			saved.RegionTag, saved.Timezone, saved.Locale)
 	}
 }

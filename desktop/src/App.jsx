@@ -254,14 +254,21 @@ export default function App() {
   }, [selectedVM?.name, selectedVM?.state, selectedVM?.config?.clipboard?.mode]);
 
   async function handleStart(name) {
-    setBusyMsg(`正在启动 ${name}...`);
+    setBusyMsg(`正在启动 ${name}（含开机前出口检测与时区/语言匹配）...`);
     setBootSeconds(0);
     setDesktopReadyMap((p) => ({ ...p, [name]: false }));
     try {
-      await api.startVM(name, { wait_ssh: false });
+      const res = await api.startVM(name, { wait_ssh: false });
       await refreshAll();
       setReconnectNonce((n) => n + 1);
-      notify(`已启动 ${name}，桌面就绪后将自动显示`);
+      if (res?.exit_sync?.matched) {
+        const es = res.exit_sync;
+        notify(`已按出口 ${es.ip} (${es.country}) 自动匹配时区 ${es.timezone} · 语言 ${es.locale}，正在启动桌面`);
+      } else if (res?.exit_sync_warning) {
+        notify(`${res.exit_sync_warning}，正在启动 ${name}`);
+      } else {
+        notify(`已启动 ${name}，桌面就绪后将自动显示`);
+      }
     } catch (err) {
       notify(`启动失败: ${err.message}`);
     } finally {

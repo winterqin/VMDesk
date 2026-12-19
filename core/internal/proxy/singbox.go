@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -473,97 +472,7 @@ func TestProfile(p config.Paths, prof config.ProxyProfile, gcfg *config.GlobalCo
 	}
 	defer runner.Close()
 
-	tr := &http.Transport{
-		MaxIdleConns:        4,
-		MaxIdleConnsPerHost: 2,
-		IdleConnTimeout:     15 * time.Second,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return runner.DialTCP(ctx, addr)
-		},
-	}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{
-		Timeout:   14 * time.Second,
-		Transport: tr,
-	}
-
-	type probeEndpoint struct {
-		infoURL string
-		pingURL string
-	}
-	endpoints := []probeEndpoint{
-		{infoURL: "https://ipinfo.io/json", pingURL: "https://ipinfo.io/ip"},
-		{infoURL: "http://ip-api.com/json", pingURL: "http://ip-api.com/json?fields=status"},
-	}
-	var lastErr error
-	for _, ep := range endpoints {
-		start := time.Now()
-		resp, err := client.Get(ep.infoURL)
-		coldElapsed := time.Since(start).Milliseconds()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-		_ = resp.Body.Close()
-		if rerr != nil {
-			lastErr = fmt.Errorf("read %s: %w", ep.infoURL, rerr)
-			continue
-		}
-		if resp.StatusCode != 200 {
-			lastErr = fmt.Errorf("http %d from %s", resp.StatusCode, ep.infoURL)
-			continue
-		}
-		var info map[string]any
-		if json.Unmarshal(body, &info) == nil {
-			str := func(keys ...string) string {
-				for _, k := range keys {
-					if v, ok := info[k].(string); ok && v != "" {
-						return v
-					}
-				}
-				return ""
-			}
-			if status, ok := info["status"].(string); ok && status == "fail" {
-				lastErr = fmt.Errorf("probe API failed at %s: %s", ep.infoURL, str("message"))
-				continue
-			}
-			ip := str("ip", "query")
-			if ip == "" {
-				lastErr = fmt.Errorf("probe response missing egress IP from %s", ep.infoURL)
-				continue
-			}
-			// 在已建立的 Keep-Alive 连接上复测一次轻量请求，得到真实单程 RTT（避免把双跳冷建连 5x RTT 误当成线路延迟）
-			latencyMs := coldElapsed
-			if ep.pingURL != "" {
-				pStart := time.Now()
-				if pResp, perr := client.Get(ep.pingURL); perr == nil {
-					_, _ = io.Copy(io.Discard, io.LimitReader(pResp.Body, 1024))
-					_ = pResp.Body.Close()
-					if pResp.StatusCode == 200 {
-						if warm := time.Since(pStart).Milliseconds(); warm > 0 {
-							latencyMs = warm
-						}
-					}
-				}
-			}
-			res.OK = true
-			res.LatencyMs = latencyMs
-			res.IP = ip
-			res.Country = str("country", "countryCode")
-			res.City = str("city", "regionName", "region")
-			res.Org = str("org", "isp", "as")
-			res.Timezone = str("timezone")
-			return res
-		}
-		lastErr = fmt.Errorf("invalid JSON response from %s", ep.infoURL)
-	}
-	if lastErr != nil {
-		res.Error = lastErr.Error()
-	} else {
-		res.Error = "proxy chain test failed"
-	}
-	return res
+	return ProbeRunnerExit(runner, 14*time.Second)
 }
 
 func sanitizeProbeName(name string) string {

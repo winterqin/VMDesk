@@ -386,6 +386,101 @@ done
 	return err
 }
 
+// SyncGuestTimezoneAndLocale 将 vm.json 中已匹配的时区与语言幂等同步到 Guest OS 与桌面会话。
+// 仅在 Guest 实际 TZ/LANG 与目标值不一致时才重启桌面会话，避免无谓中断开机速度或已有窗口。
+func SyncGuestTimezoneAndLocale(p config.Paths, vm *config.VMConfig) (bool, error) {
+	if vm == nil || !qemu.IsRunning(p, vm.Name) {
+		return false, nil
+	}
+	tz := strings.TrimSpace(vm.Timezone)
+	if !config.IsSafeTimezone(tz) {
+		tz = "UTC"
+	}
+	loc := strings.TrimSpace(vm.Locale)
+	if !config.IsSafeLocale(loc) {
+		loc = "en_US.UTF-8"
+	}
+	script := fmt.Sprintf(`set -e
+TARGET_TZ=%q
+TARGET_LOC=%q
+CHANGED=0
+
+CUR_TZ="$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)"
+if [ "$CUR_TZ" != "$TARGET_TZ" ]; then
+  if [ -f "/usr/share/zoneinfo/$TARGET_TZ" ]; then
+    sudo timedatectl set-timezone -- "$TARGET_TZ" 2>/dev/null || sudo ln -sf "/usr/share/zoneinfo/$TARGET_TZ" /etc/localtime
+    printf '%%s\n' "$TARGET_TZ" | sudo tee /etc/timezone >/dev/null
+    CHANGED=1
+  else
+    echo "WARN: zoneinfo missing for $TARGET_TZ" >&2
+  fi
+fi
+
+# 确保目标 Locale 可用（若未生成则按需调用 locale-gen；缺失定义文件时回退 en_US.UTF-8 避免破坏终端与桌面）
+EFFECTIVE_LOC="$TARGET_LOC"
+LOC_NORM="$(printf '%%s' "$TARGET_LOC" | tr '[:upper:]' '[:lower:]' | sed 's/utf-8/utf8/')"
+if ! locale -a 2>/dev/null | tr '[:upper:]' '[:lower:]' | grep -qx "$LOC_NORM"; then
+  if command -v locale-gen >/dev/null 2>&1; then
+    sudo locale-gen "$TARGET_LOC" >/dev/null 2>&1 || true
+  fi
+  if ! locale -a 2>/dev/null | tr '[:upper:]' '[:lower:]' | grep -qx "$LOC_NORM"; then
+    EFFECTIVE_LOC="en_US.UTF-8"
+    echo "WARN: locale $TARGET_LOC unavailable, keeping $EFFECTIVE_LOC" >&2
+  fi
+fi
+
+CUR_LANG="$(grep '^LANG=' /etc/default/locale 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '"' || true)"
+if [ "$CUR_LANG" != "$EFFECTIVE_LOC" ]; then
+  if command -v update-locale >/dev/null 2>&1; then
+    sudo update-locale "LANG=$EFFECTIVE_LOC" >/dev/null 2>&1 || printf 'LANG=%%s\n' "$EFFECTIVE_LOC" | sudo tee /etc/default/locale >/dev/null
+  else
+    printf 'LANG=%%s\n' "$EFFECTIVE_LOC" | sudo tee /etc/default/locale >/dev/null
+  fi
+  CHANGED=1
+fi
+
+# 写入全局 shell/桌面环境变量，保证新打开的终端与浏览器直接继承匹配后的时区和语言
+PROFILE_CONTENT="$(printf 'export TZ=%%s\nexport LANG=%%s\n' "$TARGET_TZ" "$EFFECTIVE_LOC")"
+CUR_PROFILE="$(cat /etc/profile.d/99-vmdesk-locale.sh 2>/dev/null || true)"
+if [ "$CUR_PROFILE" != "$PROFILE_CONTENT" ]; then
+  printf '%%s\n' "$PROFILE_CONTENT" | sudo tee /etc/profile.d/99-vmdesk-locale.sh >/dev/null
+  sudo chmod 644 /etc/profile.d/99-vmdesk-locale.sh
+  CHANGED=1
+fi
+
+# 同步更新桌面用户的 ~/.vnc/xstartup 中的 TZ 与 LANG
+for xs in /home/*/.vnc/xstartup; do
+  [ -f "$xs" ] || continue
+  if grep -q '^export LANG=' "$xs"; then
+    sudo sed -i "s|^export LANG=.*|export LANG=$EFFECTIVE_LOC|" "$xs"
+  else
+    sudo sed -i "/^export XDG_SESSION_TYPE=/a export LANG=$EFFECTIVE_LOC" "$xs"
+  fi
+  if grep -q '^export TZ=' "$xs"; then
+    sudo sed -i "s|^export TZ=.*|export TZ=$TARGET_TZ|" "$xs"
+  else
+    sudo sed -i "/^export LANG=/a export TZ=$TARGET_TZ" "$xs"
+  fi
+done
+
+if [ "$CHANGED" = "1" ]; then
+  if systemctl is-active --quiet vmdesk-desktop.service 2>/dev/null; then
+    sudo systemctl restart vmdesk-desktop.service 2>/dev/null || true
+  elif systemctl is-active --quiet display-vnc.service 2>/dev/null; then
+    sudo systemctl restart display-vnc.service 2>/dev/null || true
+  fi
+  echo "LOCALE_TZ_UPDATED"
+else
+  echo "LOCALE_TZ_UNCHANGED"
+fi
+`, tz, loc)
+	out, stderr, code, err := qemu.ExecSSH(p, vm.Name, script, 35*time.Second)
+	if err != nil || code != 0 {
+		return false, fmt.Errorf("sync guest tz/locale failed (code=%d): %v %s", code, err, strings.TrimSpace(stderr))
+	}
+	return strings.Contains(out, "LOCALE_TZ_UPDATED"), nil
+}
+
 // FixupXStartupIfNeeded 保留供后续扩展：检查 VNC 桌面状态。
 func CheckDesktopVNC(p config.Paths, name string) bool {
 	out, _, code, err := qemu.ExecSSH(p, name, "ss -tln | grep ':5901 '", 8*time.Second)

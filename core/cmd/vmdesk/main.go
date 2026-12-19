@@ -706,6 +706,9 @@ func (c cliContext) cmdProxy(args []string) error {
 		if err != nil {
 			return err
 		}
+		if qemu.IsRunning(c.paths, name) {
+			return fmt.Errorf("vm %q is running; stop the VM before changing proxy configuration", name)
+		}
 		vm.Proxy.ProfileName = *profileName
 		vm.Proxy.Mode = *mode
 		vm.Proxy.ExitNode = *exitNode
@@ -722,10 +725,14 @@ func (c cliContext) cmdProxy(args []string) error {
 			client := &http.Client{Timeout: 15 * time.Second}
 			if resp, derr := client.Do(req); derr == nil {
 				var res struct {
-					Closed int `json:"closed_old_connections"`
+					Closed int    `json:"closed_old_connections"`
+					Error  string `json:"error"`
 				}
 				_ = json.NewDecoder(resp.Body).Decode(&res)
 				_ = resp.Body.Close()
+				if resp.StatusCode >= 400 {
+					return fmt.Errorf("daemon rejected proxy update (%d): %s", resp.StatusCode, res.Error)
+				}
 				closedConns = res.Closed
 			}
 		}
