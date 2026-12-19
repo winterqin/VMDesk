@@ -706,34 +706,53 @@ func (c cliContext) cmdProxy(args []string) error {
 		if err != nil {
 			return err
 		}
-		vm.Proxy.ProfileName = *profileName
-		vm.Proxy.Mode = *mode
-		vm.Proxy.ExitNode = *exitNode
-		vm.Proxy.RelayNode = *relayNode
-		vm.Proxy.KillSwitch = *killSwitch
-		if err := config.SaveVMConfig(c.paths, vm); err != nil {
-			return err
-		}
-		closedConns := 0
+		nextProxy := vm.Proxy
+		nextProxy.ProfileName = *profileName
+		nextProxy.Mode = *mode
+		nextProxy.ExitNode = *exitNode
+		nextProxy.RelayNode = *relayNode
+		nextProxy.KillSwitch = *killSwitch
+
+		// 若守护进程在线，交由守护进程统一校验（含启动/运行态锁定）并落盘，避免被拒绝时 CLI 提前污染 vm.json
 		if dAddr := c.activeDaemonAddr(); dAddr != "" {
-			body, _ := json.Marshal(vm.Proxy)
+			body, _ := json.Marshal(nextProxy)
 			req, _ := http.NewRequest(http.MethodPut, "http://"+dAddr+"/api/vms/"+name+"/proxy", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			client := &http.Client{Timeout: 15 * time.Second}
-			if resp, derr := client.Do(req); derr == nil {
-				var res struct {
-					Closed int `json:"closed_old_connections"`
-				}
-				_ = json.NewDecoder(resp.Body).Decode(&res)
-				_ = resp.Body.Close()
-				closedConns = res.Closed
+			resp, derr := client.Do(req)
+			if derr != nil {
+				return fmt.Errorf("daemon proxy update failed: %w", derr)
 			}
+			var res struct {
+				Closed int                  `json:"closed_old_connections"`
+				Error  string               `json:"error"`
+				Proxy  config.VMProxyConfig `json:"proxy"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&res)
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 400 {
+				return fmt.Errorf("daemon rejected proxy update (%d): %s", resp.StatusCode, res.Error)
+			}
+			if c.jsonMode {
+				return c.printJSON(map[string]any{"ok": true, "vm": name, "proxy": res.Proxy, "closed_old_connections": res.Closed})
+			}
+			fmt.Printf("Updated proxy for %q: mode=%s relay=%s exit=%s kill_switch=%v\n",
+				name, res.Proxy.Mode, res.Proxy.RelayNode, res.Proxy.ExitNode, res.Proxy.KillSwitch)
+			return nil
+		}
+
+		if qemu.IsRunning(c.paths, name) {
+			return fmt.Errorf("vm %q is running; stop the VM before changing proxy configuration", name)
+		}
+		vm.Proxy = nextProxy
+		if err := config.SaveVMConfig(c.paths, vm); err != nil {
+			return err
 		}
 		if c.jsonMode {
-			return c.printJSON(map[string]any{"ok": true, "vm": name, "proxy": vm.Proxy, "closed_old_connections": closedConns})
+			return c.printJSON(map[string]any{"ok": true, "vm": name, "proxy": vm.Proxy, "closed_old_connections": 0})
 		}
-		fmt.Printf("Updated proxy for %q: mode=%s relay=%s exit=%s kill_switch=%v (closed_old_conns=%d)\n",
-			name, vm.Proxy.Mode, vm.Proxy.RelayNode, vm.Proxy.ExitNode, vm.Proxy.KillSwitch, closedConns)
+		fmt.Printf("Updated proxy for %q: mode=%s relay=%s exit=%s kill_switch=%v\n",
+			name, vm.Proxy.Mode, vm.Proxy.RelayNode, vm.Proxy.ExitNode, vm.Proxy.KillSwitch)
 		return nil
 
 	case "status":

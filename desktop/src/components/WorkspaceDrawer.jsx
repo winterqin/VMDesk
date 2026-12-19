@@ -13,11 +13,11 @@ import {
   Eye,
   EyeOff,
   CheckCircle2,
-  AlertTriangle,
   ExternalLink,
   Monitor,
   Zap,
   Cpu,
+  Lock,
 } from 'lucide-react';
 import { api } from '../api.js';
 
@@ -35,8 +35,23 @@ const TZ_PRESETS = [
   'America/New_York',
   'America/Los_Angeles',
   'Europe/London',
+  'Asia/Jakarta',
   'Asia/Singapore',
   'Asia/Tokyo',
+  'Asia/Seoul',
+];
+
+const LOCALE_PRESETS = [
+  'en_US.UTF-8',
+  'en_GB.UTF-8',
+  'id_ID.UTF-8',
+  'en_SG.UTF-8',
+  'ja_JP.UTF-8',
+  'ko_KR.UTF-8',
+  'zh_CN.UTF-8',
+  'zh_TW.UTF-8',
+  'de_DE.UTF-8',
+  'fr_FR.UTF-8',
 ];
 
 export default function WorkspaceDrawer({
@@ -65,10 +80,12 @@ export default function WorkspaceDrawer({
   const [scaleMode, setScaleMode] = useState('fit');
   const [optimizing, setOptimizing] = useState(false);
 
-  // 硬件资源与时区
+  // 硬件资源、时区、语言与地区
   const [cpus, setCpus] = useState(4);
   const [memoryMB, setMemoryMB] = useState(4096);
   const [timezone, setTimezone] = useState('UTC');
+  const [locale, setLocale] = useState('en_US.UTF-8');
+  const [regionTag, setRegionTag] = useState('');
 
   // 运维状态
   const [showPwd, setShowPwd] = useState(false);
@@ -121,13 +138,15 @@ export default function WorkspaceDrawer({
     vm?.config?.display?.scale_mode,
   ]);
 
-  // 同步硬件/时区设置
+  // 同步硬件/时区/语言/地区设置
   useEffect(() => {
     if (!vm) return;
     setCpus(vm.config.cpus || 4);
     setMemoryMB(vm.config.memory_mb || 4096);
     setTimezone(vm.config.timezone || 'UTC');
-  }, [vm?.name, vm?.config?.cpus, vm?.config?.memory_mb, vm?.config?.timezone]);
+    setLocale(vm.config.locale || 'en_US.UTF-8');
+    setRegionTag(vm.config.region_tag || '');
+  }, [vm?.name, vm?.config?.cpus, vm?.config?.memory_mb, vm?.config?.timezone, vm?.config?.locale, vm?.config?.region_tag]);
 
   // 切换 VM 时重置克隆名与出口检测结果
   useEffect(() => {
@@ -140,8 +159,17 @@ export default function WorkspaceDrawer({
   if (!vm || !mode) return null;
 
   const profileList = Object.values(proxyProfiles || {}).sort((a, b) => a.name.localeCompare(b.name));
+  const isRunning = vm.state === 'running';
+  const boundProfile = selectedProfile ? proxyProfiles?.[selectedProfile] : null;
+  const effectiveProxyMode = boundProfile?.mode || vm.config.proxy?.mode || 'system';
+  // 仅 direct/relay 代理模式会在开机前检测出口并自动对齐时区/语言，系统直连不参与
+  const autoMatchOnBoot = effectiveProxyMode === 'direct' || effectiveProxyMode === 'relay';
 
   async function applyProxyProfile(profName, nextKillSwitch = killSwitch) {
+    if (isRunning) {
+      notify('虚拟机运行中，已锁定代理/IP 与 Kill Switch，请先关机后再修改');
+      return;
+    }
     const prevProfile = selectedProfile;
     const prevKS = killSwitch;
     let payload;
@@ -193,7 +221,7 @@ export default function WorkspaceDrawer({
       } else {
         notify(
           profName
-            ? `已切换至代理线路「${profName}」（断开旧连接 ${res.closed_old_connections || 0} 条）`
+            ? `已切换至代理线路「${profName}」（下次开机前自动匹配出口时区与语言）`
             : '已切换为系统直连'
         );
       }
@@ -270,34 +298,22 @@ export default function WorkspaceDrawer({
   }
 
   async function saveHardwareAndTZ() {
+    if (isRunning) {
+      notify('虚拟机运行中，已锁定算力、时区、语言与地区，请先关机后再修改');
+      return;
+    }
     try {
-      const res = await api.updateVMConfig(vm.name, {
+      await api.updateVMConfig(vm.name, {
         cpus: Number(cpus),
         memory_mb: Number(memoryMB),
         timezone,
+        locale,
+        region_tag: regionTag.trim().toUpperCase(),
       });
       await onRefresh();
-      const note = res.applied_live?.includes('timezone')
-        ? '时区已实时生效；CPU/内存修改将于下次开机生效'
-        : '硬件与时区配置已保存';
-      notify(note);
+      notify('算力、时区与语言配置已保存（下次启动时自动同步进系统）');
     } catch (err) {
       notify(`保存失败: ${err.message}`);
-    }
-  }
-
-  async function alignTimezoneOnly(targetTZ) {
-    try {
-      const res = await api.updateVMConfig(vm.name, { timezone: targetTZ });
-      await onRefresh();
-      const note = res.applied_live?.includes('timezone')
-        ? `时区已实时对齐至 ${targetTZ}`
-        : res.live_warnings?.length
-          ? `时区已保存为 ${targetTZ}（${res.live_warnings.join('; ')}）`
-          : `时区已保存为 ${targetTZ}`;
-      notify(note);
-    } catch (err) {
-      notify(`对齐时区失败: ${err.message}`);
     }
   }
 
@@ -382,10 +398,29 @@ export default function WorkspaceDrawer({
       </div>
 
       <div className="drawer-body">
-        {/* 1) 选择全局已配置的代理线路 */}
+        {/* 1) 选择全局已配置的代理线路（运行中严格锁定，仅启动前可修改） */}
         {mode === 'proxy' && (
           <>
-            <div className="card-subtle">
+            {isRunning && (
+              <div
+                className="list-row"
+                style={{
+                  borderColor: 'var(--amber)',
+                  background: '#fdf4dc',
+                  color: '#8f5d00',
+                  fontSize: 12,
+                  alignItems: 'flex-start',
+                  gap: 8,
+                }}
+              >
+                <Lock size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  <b>运行中已锁定代理 / IP 配置</b>：为防止会话中途切换 IP 触发风控，请先关机后再更换线路或 Kill Switch。
+                </span>
+              </div>
+            )}
+
+            <div className="card-subtle" style={isRunning ? { opacity: 0.72 } : undefined}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span style={{ fontWeight: 700, fontSize: 12.5 }}>选择已配置的代理线路</span>
                 <button className="btn btn-ghost btn-sm" onClick={onGoProxyPool}>
@@ -398,11 +433,11 @@ export default function WorkspaceDrawer({
                 <div
                   className="list-row"
                   style={{
-                    cursor: 'pointer',
+                    cursor: isRunning ? 'not-allowed' : 'pointer',
                     borderColor: selectedProfile === '' ? 'var(--accent)' : undefined,
                     background: selectedProfile === '' ? '#fffaf0' : undefined,
                   }}
-                  onClick={() => applyProxyProfile('')}
+                  onClick={() => !isRunning && applyProxyProfile('')}
                 >
                   <div>
                     <div style={{ fontWeight: 700, fontSize: 12.5 }}>系统直连（不走代理）</div>
@@ -420,14 +455,14 @@ export default function WorkspaceDrawer({
                       key={prof.name}
                       className="list-row"
                       style={{
-                        cursor: 'pointer',
+                        cursor: isRunning ? 'not-allowed' : 'pointer',
                         flexDirection: 'column',
                         alignItems: 'stretch',
                         gap: 5,
                         borderColor: active ? 'var(--accent)' : undefined,
                         background: active ? '#fffaf0' : undefined,
                       }}
-                      onClick={() => applyProxyProfile(prof.name)}
+                      onClick={() => !isRunning && applyProxyProfile(prof.name)}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -477,9 +512,10 @@ export default function WorkspaceDrawer({
                 </div>
               )}
 
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', marginTop: 4 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: isRunning ? 'not-allowed' : 'pointer', marginTop: 4 }}>
                 <input
                   type="checkbox"
+                  disabled={isRunning}
                   checked={killSwitch}
                   onChange={(e) => {
                     applyProxyProfile(selectedProfile, e.target.checked);
@@ -487,6 +523,11 @@ export default function WorkspaceDrawer({
                 />
                 启用 Kill Switch（代理断线立即阻断，绝不漏宿主机真实 IP）
               </label>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                {autoMatchOnBoot
+                  ? '每次开机前会自动检测所选代理出口 IP，并按出口国家自动匹配时区、语言与地区标签同步进系统。'
+                  : '系统直连模式不检测出口、不自动匹配；选择代理线路后，每次开机前会自动按出口对齐时区、语言与地区标签。'}
+              </div>
             </div>
 
             <div className="card-subtle">
@@ -514,15 +555,12 @@ export default function WorkspaceDrawer({
                   <div className="list-row" style={{ padding: '7px 10px' }}>
                     <span style={{ color: 'var(--text-muted)' }}>时区匹配</span>
                     {tzMismatch ? (
-                      <button
-                        className="btn btn-primary btn-sm"
-                        onClick={() => {
-                          setTimezone(ipInfo.tz);
-                          alignTimezoneOnly(ipInfo.tz);
-                        }}
-                      >
-                        <AlertTriangle size={11} /> 一键对齐 {ipInfo.tz}
-                      </button>
+                      <span className="pill amber">
+                        {isRunning && <Lock size={11} />}
+                        {autoMatchOnBoot
+                          ? `${isRunning ? '已锁定（' : ''}下次开机自动匹配 ${ipInfo.tz}${isRunning ? '）' : ''}`
+                          : '系统直连不自动匹配，请关机后手动设置'}
+                      </span>
                     ) : (
                       <span className="pill green">
                         <CheckCircle2 size={11} /> 已对齐 ({vm.config.timezone})
@@ -752,22 +790,27 @@ export default function WorkspaceDrawer({
         {/* 4) 算力、时区、凭证、硬件伪装、克隆、固化 */}
         {mode === 'settings' && (
           <>
-            <div className="card-subtle">
+            <div className="card-subtle" style={isRunning ? { opacity: 0.78 } : undefined}>
               <div style={{ fontWeight: 700, fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Cpu size={13} color="var(--accent)" /> 算力分配与系统时区
+                <Cpu size={13} color="var(--accent)" /> 算力、时区与语言（仅关机前可改）
               </div>
+              {isRunning && (
+                <div style={{ fontSize: 11.5, color: '#8f5d00', display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <Lock size={12} /> 虚拟机运行中，算力、时区、语言与地区已锁定
+                </div>
+              )}
               <div className="row-2">
                 <div className="field">
-                  <label>CPU 核数（重启生效）</label>
-                  <select className="select" value={cpus} onChange={(e) => setCpus(Number(e.target.value))}>
+                  <label>CPU 核数</label>
+                  <select className="select" disabled={isRunning} value={cpus} onChange={(e) => setCpus(Number(e.target.value))}>
                     {[2, 4, 6, 8, 10, 12].map((c) => (
                       <option key={c} value={c}>{c} 核</option>
                     ))}
                   </select>
                 </div>
                 <div className="field">
-                  <label>内存大小（重启生效）</label>
-                  <select className="select" value={memoryMB} onChange={(e) => setMemoryMB(Number(e.target.value))}>
+                  <label>内存大小</label>
+                  <select className="select" disabled={isRunning} value={memoryMB} onChange={(e) => setMemoryMB(Number(e.target.value))}>
                     {[2048, 4096, 6144, 8192, 12288].map((m) => (
                       <option key={m} value={m}>{m / 1024} GB</option>
                     ))}
@@ -775,16 +818,38 @@ export default function WorkspaceDrawer({
                 </div>
               </div>
               <div className="field">
-                <label>系统时区（运行中可实时生效）</label>
-                <select className="select" value={timezone} onChange={(e) => setTimezone(e.target.value)}>
+                <label>系统时区（代理模式开机前将按出口自动匹配）</label>
+                <select className="select" disabled={isRunning} value={timezone} onChange={(e) => setTimezone(e.target.value)}>
                   {TZ_PRESETS.map((tz) => (
                     <option key={tz} value={tz}>{tz}</option>
                   ))}
                   {!TZ_PRESETS.includes(timezone) && <option value={timezone}>{timezone}</option>}
                 </select>
               </div>
-              <button className="btn btn-primary btn-sm" onClick={() => saveHardwareAndTZ()}>
-                保存算力与时区
+              <div className="row-2">
+                <div className="field">
+                  <label>系统语言 (Locale)</label>
+                  <select className="select" disabled={isRunning} value={locale} onChange={(e) => setLocale(e.target.value)}>
+                    {LOCALE_PRESETS.map((loc) => (
+                      <option key={loc} value={loc}>{loc}</option>
+                    ))}
+                    {!LOCALE_PRESETS.includes(locale) && <option value={locale}>{locale}</option>}
+                  </select>
+                </div>
+                <div className="field">
+                  <label>地区标签</label>
+                  <input
+                    className="input mono"
+                    disabled={isRunning}
+                    maxLength={16}
+                    placeholder="如 US / ID"
+                    value={regionTag}
+                    onChange={(e) => setRegionTag(e.target.value)}
+                  />
+                </div>
+              </div>
+              <button className="btn btn-primary btn-sm" disabled={isRunning} onClick={() => saveHardwareAndTZ()}>
+                {isRunning ? '请先关机后修改' : '保存算力、时区与语言'}
               </button>
             </div>
 

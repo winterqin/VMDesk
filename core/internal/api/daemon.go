@@ -28,7 +28,7 @@ type GatewayController interface {
 	EnsureGateway(vm *config.VMConfig, gcfg *config.GlobalConfig) (gatewayPort int, gatewayIP string, err error)
 	BindHostForwards(vmName string, sshPort, desktopVNC, agentPort int) error
 	SetSharePort(vmName string, sharePort int)
-	HotSwitch(vm *config.VMConfig, gcfg *config.GlobalConfig) (int, error)
+	ProbeExit(vmName string) (config.ProxyTestResult, error)
 	StopGateway(vmName string)
 	Stats(vmName string) map[string]any
 }
@@ -54,6 +54,7 @@ type Daemon struct {
 	shares        map[string]*share.Server
 	jobs          map[string]*JobStatus
 	vncReadyCache map[string]string
+	startingVMs   map[string]bool
 }
 
 func NewDaemon(p config.Paths, addr string, gw GatewayController) *Daemon {
@@ -68,6 +69,7 @@ func NewDaemon(p config.Paths, addr string, gw GatewayController) *Daemon {
 		shares:        map[string]*share.Server{},
 		jobs:          map[string]*JobStatus{},
 		vncReadyCache: map[string]string{},
+		startingVMs:   map[string]bool{},
 	}
 }
 
@@ -349,21 +351,101 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 			WaitSSH bool   `json:"wait_ssh"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		// 防止启动（含出口探测）期间与并发 /proxy 或 /config 修改发生 TOCTOU 竞态
+		d.mu.Lock()
+		if d.startingVMs[name] {
+			d.mu.Unlock()
+			writeErr(w, 409, fmt.Errorf("虚拟机正在启动中，请稍候再试"))
+			return
+		}
+		d.startingVMs[name] = true
+		d.mu.Unlock()
+		defer func() {
+			d.mu.Lock()
+			delete(d.startingVMs, name)
+			d.mu.Unlock()
+		}()
+
 		vm, err := config.LoadVMConfig(d.paths, name)
 		if err != nil {
 			writeErr(w, 404, err)
 			return
 		}
+		alreadyRunning := qemu.IsRunning(d.paths, name)
 		gwPort := 0
+		var exitSync map[string]any
+		exitSyncWarning := ""
+		createdGateway := false
+
 		if d.gwCtrl != nil {
-			gcfg, err := config.LoadGlobalConfig(d.paths)
-			if err == nil {
+			d.cfgMu.Lock()
+			gcfg, gLoadErr := config.LoadGlobalConfig(d.paths)
+			d.cfgMu.Unlock()
+			if gLoadErr == nil {
+				// 关机状态下重新启动时，先释放可能残留的旧网关，确保使用最新代理配置与干净 DNS 缓存
+				if !alreadyRunning {
+					d.gwCtrl.StopGateway(name)
+				}
 				p, _, gerr := d.gwCtrl.EnsureGateway(vm, gcfg)
 				if gerr != nil {
 					writeErr(w, 500, gerr)
 					return
 				}
 				gwPort = p
+				createdGateway = !alreadyRunning
+
+				// 启动前检测代理出口 IP，自动匹配时区 / 语言 / 地区并持久化到 vm.json
+				effMode := vm.Proxy.Mode
+				if vm.Proxy.ProfileName != "" {
+					if prof, ok := gcfg.ProxyProfiles[vm.Proxy.ProfileName]; ok {
+						effMode = prof.Mode
+					}
+				}
+				if !alreadyRunning && (effMode == "direct" || effMode == "relay") {
+					probeRes, perr := d.gwCtrl.ProbeExit(name)
+					if perr == nil && probeRes.OK {
+						updated := false
+						persistFailed := false
+						tz := strings.TrimSpace(probeRes.Timezone)
+						if config.IsSafeTimezone(tz) && tz != vm.Timezone {
+							vm.Timezone = tz
+							updated = true
+						}
+						country := strings.ToUpper(strings.TrimSpace(probeRes.Country))
+						if country != "" && config.IsSafeRegionTag(country) {
+							loc := proxy.MatchLocaleForCountry(country)
+							if country != vm.RegionTag {
+								vm.RegionTag = country
+								updated = true
+							}
+							if loc != vm.Locale {
+								vm.Locale = loc
+								updated = true
+							}
+						}
+						if updated {
+							if serr := config.SaveVMConfig(d.paths, vm); serr != nil {
+								persistFailed = true
+								exitSyncWarning = fmt.Sprintf("save matched tz/locale failed: %v", serr)
+							}
+						}
+						exitSync = map[string]any{
+							"matched":   true,
+							"changed":   updated,
+							"persisted": !persistFailed,
+							"ip":        probeRes.IP,
+							"country":   probeRes.Country,
+							"city":      probeRes.City,
+							"org":       probeRes.Org,
+							"timezone":  vm.Timezone,
+							"locale":    vm.Locale,
+							"region":    vm.RegionTag,
+						}
+					} else if perr != nil {
+						exitSyncWarning = fmt.Sprintf("开机前出口检测失败（沿用已有配置 %s / %s）: %v", vm.Timezone, vm.Locale, perr)
+					}
+				}
 			}
 		}
 		rt, err := qemu.StartVM(d.paths, name, qemu.StartOptions{
@@ -378,19 +460,45 @@ func (d *Daemon) handleVMSub(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 		if err != nil {
+			// 仅当 QEMU 确实未在运行时才清理网关，避免 WaitSSH/QMP 超时误拆掉运行中 VM 的网络栈
+			if createdGateway && d.gwCtrl != nil && rt == nil && !qemu.IsRunning(d.paths, name) {
+				d.gwCtrl.StopGateway(name)
+			}
 			writeErr(w, 500, err)
 			return
 		}
 		d.mu.Lock()
 		delete(d.vncReadyCache, name)
 		d.mu.Unlock()
-		go func() {
-			// 等待 SSH 就绪后自动推送宿主机共享目录、剪贴板与网络/VNC 运行态优化
-			if err := qemu.WaitSSHReady(d.paths, name, 3*time.Minute); err == nil {
-				d.ensureHostServicesForVM(vm)
+		vmSnap := *vm
+		syncGuest := func() {
+			if changed, serr := desktop.SyncGuestTimezoneAndLocale(d.paths, &vmSnap); serr != nil {
+				fmt.Fprintf(os.Stderr, "warn: sync guest tz/locale for %s failed: %v\n", name, serr)
+			} else if changed {
+				// 桌面因时区/语言切换而重启，刷新就绪缓存使前端重新探测
+				d.mu.Lock()
+				delete(d.vncReadyCache, name)
+				d.mu.Unlock()
 			}
-		}()
-		writeJSON(w, 200, map[string]any{"ok": true, "runtime": rt})
+			d.ensureHostServicesForVM(&vmSnap)
+		}
+		if req.WaitSSH {
+			syncGuest()
+		} else {
+			go func() {
+				// 等待 SSH 就绪后自动同步时区/语言、宿主机共享目录、剪贴板与网络/VNC 运行态优化
+				if err := qemu.WaitSSHReady(d.paths, name, 3*time.Minute); err == nil {
+					syncGuest()
+				}
+			}()
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":                true,
+			"runtime":           rt,
+			"vm":                vm,
+			"exit_sync":         exitSync,
+			"exit_sync_warning": exitSyncWarning,
+		})
 
 	case "stop":
 		var req struct {
@@ -1013,10 +1121,18 @@ func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, na
 		return
 	}
 
-	tzChanged := false
+	isRunning := qemu.IsRunning(d.paths, name)
+	d.mu.Lock()
+	isStarting := d.startingVMs[name]
+	d.mu.Unlock()
+	isLocked := isRunning || isStarting
 	if req.CPUs != nil {
 		if *req.CPUs < 1 || *req.CPUs > 16 {
 			writeErr(w, 400, fmt.Errorf("invalid cpus %d: must be 1..16", *req.CPUs))
+			return
+		}
+		if isLocked && *req.CPUs != vm.CPUs {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定 CPU 核数，请先关机后再修改"))
 			return
 		}
 		vm.CPUs = *req.CPUs
@@ -1026,24 +1142,47 @@ func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, na
 			writeErr(w, 400, fmt.Errorf("invalid memory_mb %d: must be 1024..32768", *req.MemoryMB))
 			return
 		}
+		if isLocked && *req.MemoryMB != vm.MemoryMB {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定内存大小，请先关机后再修改"))
+			return
+		}
 		vm.MemoryMB = *req.MemoryMB
 	}
 	if req.Timezone != nil && strings.TrimSpace(*req.Timezone) != "" {
 		tz := strings.TrimSpace(*req.Timezone)
-		if !isSafeTimezone(tz) {
+		if !config.IsSafeTimezone(tz) {
 			writeErr(w, 400, fmt.Errorf("invalid timezone %q", tz))
 			return
 		}
-		if tz != vm.Timezone {
-			vm.Timezone = tz
-			tzChanged = true
+		if isLocked && tz != vm.Timezone {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定系统时区，请先关机后再修改"))
+			return
 		}
+		vm.Timezone = tz
 	}
 	if req.Locale != nil && strings.TrimSpace(*req.Locale) != "" {
-		vm.Locale = strings.TrimSpace(*req.Locale)
+		loc := strings.TrimSpace(*req.Locale)
+		if !config.IsSafeLocale(loc) {
+			writeErr(w, 400, fmt.Errorf("invalid locale %q", loc))
+			return
+		}
+		if isLocked && loc != vm.Locale {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定系统语言，请先关机后再修改"))
+			return
+		}
+		vm.Locale = loc
 	}
 	if req.RegionTag != nil {
-		vm.RegionTag = strings.TrimSpace(*req.RegionTag)
+		tag := strings.TrimSpace(*req.RegionTag)
+		if !config.IsSafeRegionTag(tag) {
+			writeErr(w, 400, fmt.Errorf("invalid region_tag %q", tag))
+			return
+		}
+		if isLocked && tag != vm.RegionTag {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定地区标签，请先关机后再修改"))
+			return
+		}
+		vm.RegionTag = tag
 	}
 	resChanged := false
 	if req.Display != nil {
@@ -1097,15 +1236,7 @@ func (d *Daemon) handleVMConfigUpdate(w http.ResponseWriter, r *http.Request, na
 
 	appliedLive := []string{}
 	liveWarnings := []string{}
-	if qemu.IsRunning(d.paths, name) {
-		if tzChanged {
-			_, stderr, code, err := qemu.ExecSSH(d.paths, name, fmt.Sprintf("sudo timedatectl set-timezone -- %q", vm.Timezone), 12*time.Second)
-			if err == nil && code == 0 {
-				appliedLive = append(appliedLive, "timezone")
-			} else {
-				liveWarnings = append(liveWarnings, fmt.Sprintf("timezone live-apply failed: %v %s", err, strings.TrimSpace(stderr)))
-			}
-		}
+	if isRunning {
 		if resChanged {
 			if err := applyLiveResolution(d.paths, name, vm.Display.Width, vm.Display.Height); err == nil {
 				appliedLive = append(appliedLive, fmt.Sprintf("resolution:%dx%d", vm.Display.Width, vm.Display.Height))
@@ -1233,12 +1364,22 @@ func (d *Daemon) handleVMProxy(w http.ResponseWriter, r *http.Request, name stri
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "proxy": vm.Proxy, "gateway": stats})
 	case http.MethodPut, http.MethodPost:
+		// 严格锁定：运行或启动中禁止修改代理/出口 IP 与 Kill Switch，仅允许关机前修改
+		d.mu.Lock()
+		isStarting := d.startingVMs[name]
+		d.mu.Unlock()
+		if qemu.IsRunning(d.paths, name) || isStarting {
+			writeErr(w, 409, fmt.Errorf("虚拟机运行或启动中，已锁定代理/IP 配置，请先关机后再修改"))
+			return
+		}
 		var req config.VMProxyConfig
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, err)
 			return
 		}
+		d.cfgMu.Lock()
 		gcfg, err := config.LoadGlobalConfig(d.paths)
+		d.cfgMu.Unlock()
 		if err != nil {
 			writeErr(w, 500, err)
 			return
@@ -1270,13 +1411,7 @@ func (d *Daemon) handleVMProxy(w http.ResponseWriter, r *http.Request, name stri
 			writeErr(w, 500, err)
 			return
 		}
-		closedConns := 0
-		if d.gwCtrl != nil && qemu.IsRunning(d.paths, name) {
-			if n, herr := d.gwCtrl.HotSwitch(vm, gcfg); herr == nil {
-				closedConns = n
-			}
-		}
-		writeJSON(w, 200, map[string]any{"ok": true, "proxy": vm.Proxy, "closed_old_connections": closedConns})
+		writeJSON(w, 200, map[string]any{"ok": true, "proxy": vm.Proxy, "closed_old_connections": 0})
 	default:
 		writeErr(w, 405, fmt.Errorf("method not allowed"))
 	}
@@ -1394,21 +1529,4 @@ func errStr(err error) string {
 		return ""
 	}
 	return err.Error()
-}
-
-func isSafeTimezone(tz string) bool {
-	if tz == "" || len(tz) > 64 || strings.Contains(tz, "..") {
-		return false
-	}
-	first := tz[0]
-	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) {
-		return false
-	}
-	for _, r := range tz {
-		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '/' || r == '_' || r == '-' || r == '+'
-		if !ok {
-			return false
-		}
-	}
-	return true
 }

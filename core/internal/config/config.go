@@ -464,3 +464,56 @@ func GenerateRealisticHostname() string {
 func NowRFC3339() string {
 	return time.Now().Format(time.RFC3339)
 }
+
+// IsSafeTimezone 校验 IANA 时区标识，防止命令注入与选项注入。
+func IsSafeTimezone(tz string) bool {
+	if tz == "" || len(tz) > 64 || strings.Contains(tz, "..") {
+		return false
+	}
+	first := tz[0]
+	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) {
+		return false
+	}
+	for _, r := range tz {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '/' || r == '_' || r == '-' || r == '+'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// IsSafeLocale 校验 POSIX/Ubuntu Locale 标识（如 en_US.UTF-8、id_ID.UTF-8）。
+func IsSafeLocale(loc string) bool {
+	if loc == "" || len(loc) > 48 {
+		return false
+	}
+	first := loc[0]
+	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) {
+		return false
+	}
+	for _, r := range loc {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '.' || r == '-' || r == '@'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// IsSafeRegionTag 校验地区代码标签（如 US、ID、SG、JP）。
+func IsSafeRegionTag(tag string) bool {
+	if tag == "" {
+		return true
+	}
+	if len(tag) > 16 {
+		return false
+	}
+	for _, r := range tag {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
