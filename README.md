@@ -23,7 +23,7 @@
 ---
 
 > **为什么需要 VMDesk？**
-> 共享内核的容器或子系统容易造成宿主机与多实例间的网络栈与内核耦合；浏览器多开沙箱无法运行原生桌面软件与 AI Desktop 工具；传统重型虚拟机又缺少原生每实例透明代理、热切换断流与 AI 自动化控制面。
+> 共享内核的容器或子系统容易造成宿主机与多实例间的网络栈与内核耦合；浏览器多开沙箱无法运行原生桌面软件与 AI Desktop 工具；传统重型虚拟机又缺少原生每实例透明代理、出口身份一致性与 AI 自动化控制面。
 > **VMDesk** 将 **QEMU + WHPX**、免驱动的 **每 VM 独立 gVisor 用户态 L2 网关 + sing-box 双跳代理引擎**、**`qcow2` 母镜像秒级派生**、**硬件画像一致性** 与 **AI-First 单二进制 CLI** 融为一体——让你在一台 Windows 电脑上，像切换标签页一样并行操控多台完全隔离、各自独立网络出口的完整 Linux 桌面工作区。
 
 <div align="center">
@@ -49,7 +49,7 @@
 | :--- | :--- |
 | **真 VM 硬件级隔离，不止无头终端** | 基于 **QEMU + WHPX** 硬件加速（自动探测 BIOS Intel VT-x / AMD-V，未开启时优雅降级 `tcg,thread=multi` 开箱运行），每台实例独占 Linux 内核与完整桌面环境，可自由安装**任意浏览器、IDE、AI Desktop 客户端与开发工具**。 |
 | **免驱动每 VM 独立 L2 网关 + 双跳透明代理** | 无需管理员权限安装宿主机虚拟网卡或修改系统路由表：每台 VM 通过 `-netdev socket` 接入专属 **gVisor netstack** 用户态 L2 协议栈与独立 **sing-box** 引擎，支持**单跳直连 / 双跳链式（中转→出口）**及**可复用代理线路 Profile（支持端到端延迟与出口探测）**。 |
-| **运行中原子热切 + 零泄漏防线** | 切换线路瞬间原子替换出站实例并**强制断开全部旧 TCP/UDP 长连接**，杜绝跨会话路由漂移；默认开启 **Fail-Closed Kill Switch**（代理故障即丢包，绝不回落宿主机真实网络）、**远端代理 TCP DNS**、**L2 丢弃 IPv6** 及**宿主机私有网段隔离**。 |
+| **运行态锁定 + 开机前出口自动对齐 + 零泄漏防线** | 代理线路 / 出口 IP、Kill Switch、系统时区、Locale、地区标签与算力**仅关机前可修改**，运行或启动中一律以 `409 Conflict` 锁定，杜绝中途换 IP 触发风控；每次开机前经本 VM 虚拟网关真实探测代理出口，按出口时区与国家**自动匹配**时区 / 语言 / 地区标签并持久化，SSH 就绪后幂等同步进 Guest。默认开启 **Fail-Closed Kill Switch**（代理故障即丢包，绝不回落宿主机真实网络）、**远端代理 TCP DNS**、**L2 丢弃 IPv6** 及**宿主机私有网段隔离**。 |
 | **黄金母镜像工厂（`qcow2` CoW）** | 纯 Go 内置 ISO9660 `cloud-init` 种子盘生成与官方 Ubuntu 镜像 SHA256 自动校验；基于只读母盘 + 差分盘秒级克隆新工作区，配好整套软件后一条 `commit-template` 即可固化为新的可复用母盘。 |
 | **硬件画像与环境一致性** | 每实例持久化生成独立非虚拟化标识：Intel `e1000e` 千兆网卡 + 真实厂商 OUI MAC、消费级主板/BIOS/UUID SMBIOS 配置、标准 AHCI SSD 标识、随机主机名 `desktop-xxxxxx`，配合独立时区与 Locale。 |
 | **受控数据边界 + AI-First 自动化底座** | 单一 Go 二进制 `vmdesk.exe` 统一提供 CLI（全局 `--json` + 内置无黑框 SSH）、REST/WebSocket Daemon、按 VM 独立沙箱 SFTP 共享目录与三档令牌隔离剪贴板（`off` / `host-to-guest` / `bidirectional`），并内置标准 [`skills/vmdesk/SKILL.md`](skills/vmdesk/SKILL.md)。 |
@@ -59,7 +59,7 @@
 ## 典型应用场景
 
 - **AI Agent 本地隔离执行沙箱**：为自主编码或 Computer-Use Agent 提供带独立内核与桌面的隔离环境，可随意装包、操作浏览器、执行高风险脚本，任务结束一键销毁或从只读母盘瞬时重置，宿主机零风险。
-- **多环境与跨区域网络验证**：并行运行多台独立工作区，每台锁定不同代理线路 Profile、远端 DNS 与时区，真实复现跨网络/多环境下的桌面与 Web 应用行为。
+- **多环境与跨区域网络验证**：并行运行多台独立工作区，每台绑定不同代理线路 Profile，开机前按出口自动把时区、Locale 与地区标签对齐到出口所在地，配合远端 DNS 真实复现跨网络/多环境下的桌面与 Web 应用行为。
 - **团队可复用黄金镜像分发**：将浏览器、开发工具链与桌面客户端固化为本地 `qcow2` 母镜像，数秒拉起一致、干净、互不污染的新工作区。
 - **安全研究与不可信软件隔离**：依托独立 VM 内核、L2 阻断宿主机内网访问、按需只读 SFTP 挂载与可关闭的剪贴板策略，在 Windows 本地建立严密隔离的测试实验室。
 
@@ -71,7 +71,7 @@
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | 独立 Linux 内核 + 任意原生桌面软件 | ✅ | ⚠️ 共享宿主机内核 | ⚠️ 默认无桌面 GUI | ❌ 仅限浏览器 | ✅ |
 | 免驱动每 VM 独立 L2 透明代理与双跳链路 | ✅ 原生内置 | ❌ 共享网络栈 | ❌ 需手动配环境变量 | ⚠️ 仅应用层代理 | ❌ 需手工搭网关机 |
-| 运行中热切线路 + 秒踢旧连接 + Kill Switch | ✅ 一键 / CLI | ❌ | ❌ | ⚠️ 易留存长连接 | ❌ |
+| 出口联动身份（开机前自动匹配时区/语言）+ 运行态锁配置 + Kill Switch | ✅ 原生内置 | ❌ | ❌ | ⚠️ 仅应用层 | ❌ |
 | 自动硬件画像一致性（MAC / SMBIOS / SSD） | ✅ 默认生成 | ❌ | ❌ | ⚠️ 仅 JS 层模拟 | ❌ 需手工修改配置 |
 | 便携零污染打包 + `qcow2` 秒级模板固化 | ✅ | ⚠️ 依赖系统组件 | ✅ | ✅ 仅配置文件 | ⚠️ 体积庞大 |
 | 原生 AI-First（`--json` CLI + REST + Skill） | ✅ 原生设计 | ⚠️ 零散脚本 | ⚠️ 仅基础命令 | ❌ | ❌ |
@@ -142,6 +142,7 @@ vmdesk vm create sandbox-b --image ubuntu-24.04 --cpus 4 --memory 4096 --tz Amer
 # 4. 启动工作区并通过内置 Go SSH 执行命令
 vmdesk vm start sandbox-a --wait-ssh --json
 vmdesk --json vm exec sandbox-a -- "uname -a && hostnamectl --static"
+vmdesk vm stop sandbox-a --json
 
 # 5. 录入代理节点、编排可复用双跳线路 Profile 并做端到端真实探测
 vmdesk proxy node add relay-gw --role relay --type socks5 --server <RELAY_HOST> --port <PORT> --user <USER> --pass <PASS> --json
@@ -149,8 +150,9 @@ vmdesk proxy node add exit-a   --role exit  --type socks5 --server <EXIT_HOST>  
 vmdesk proxy profile add route-a --relay relay-gw --exit exit-a --json
 vmdesk proxy profile test route-a --json
 
-# 6. 运行中原子热切换线路（自动断开全部旧连接 + 开启 Kill Switch）并验证出口
+# 6. 关机状态绑定线路（运行中严格锁定不可改）；启动前自动检测出口并匹配时区/语言/地区
 vmdesk proxy set sandbox-a --profile route-a --kill-switch=true --json
+vmdesk vm start sandbox-a --wait-ssh --json   # 返回 exit_sync: 出口 IP / 国家 / 时区 / Locale / 地区
 vmdesk proxy status sandbox-a --json
 vmdesk proxy test sandbox-a --json
 
@@ -212,7 +214,7 @@ pnpm dev
 
 - [x] **Stage 1**：QEMU + WHPX/TCG 自适应引擎、纯净镜像拉取校验、纯 Go ISO9660 `cloud-init`、硬件画像一致性与核心 CLI
 - [x] **Stage 2**：Electron + React 多标签桌面端、内嵌 noVNC、一键 XFCE4 桌面部署、按 VM 沙箱 SFTP 与令牌剪贴板隔离
-- [x] **Stage 3**：每 VM 独立 `gVisor netstack` L2 虚拟网关 + `sing-box` 单/双跳代理、Proxy Profile 端到端测速、原子热切与 Kill Switch
+- [x] **Stage 3**：每 VM 独立 `gVisor netstack` L2 虚拟网关 + `sing-box` 单/双跳代理、Proxy Profile 端到端测速、开机前出口对齐 / 运行态锁定与 Kill Switch
 - [ ] **Stage 4（规划中）**：远程 SSH 隧道跨机操控远端 VMDesk、每 VM 独立 WebSocket 音频流、QMP 内存快照秒级休眠唤醒、代理订阅批量导入与一键脱敏诊断包（欢迎在 [GitHub Issues](https://github.com/winterqin/VMDesk/issues) 追踪与建议）
 
 ---

@@ -89,7 +89,7 @@ vmdesk proxy profile add <profile-name> --exit <exit-node> [--relay <relay-node>
 vmdesk proxy profile test <profile-name> --json
 vmdesk proxy profile remove <profile-name> --json
 
-# Bind or hot-switch per-VM proxy routing (by profile or explicit nodes)
+# Bind per-VM proxy routing while stopped (by profile or explicit nodes); running/starting VMs return 409
 vmdesk proxy set <vm> [--profile <profile-name>] [--mode system|direct|relay] [--exit <node>] [--relay <node>] [--kill-switch=true] --json
 vmdesk proxy status <vm> --json
 vmdesk proxy test <vm> --json
@@ -125,7 +125,7 @@ Base URL: `http://127.0.0.1:17890` (CORS enabled). All JSON responses include `"
 | `POST` | `/api/vms` | Create VM (`name`, `base_image`, `cpus`, `memory_mb`, `disk_size_gb`, `timezone`, `locale`, `region_tag`, `username`, `password`, `hostname`, `mask_hw`, `block_ipv6`) |
 | `GET` | `/api/vms/{name}` | VM status + live `gateway` stats (`active_conns`, `total_tcp_proxied`, `total_dns_proxied`) |
 | `DELETE` | `/api/vms/{name}?force=false` | Delete VM and stop associated host services |
-| `POST` | `/api/vms/{name}/start` | Start VM with per-VM `gVisor` gateway (`{"accel":"","wait_ssh":false}`) |
+| `POST` | `/api/vms/{name}/start` | Start VM with per-VM `gVisor` gateway (`{"accel":"","wait_ssh":false}`); for `direct`/`relay` modes probes the egress pre-boot, auto-matches `timezone`/`locale`/`region_tag`, and returns `exit_sync` (`matched`, `changed`, `persisted`, `ip`, `country`, `city`, `org`, `timezone`, `locale`, `region`) plus `exit_sync_warning` |
 | `POST` | `/api/vms/{name}/stop` | Stop VM and tear down gateway/SFTP (`{"force":false}`) |
 | `POST` | `/api/vms/{name}/exec` | Execute SSH command (`{"command":"...","timeout":180}`) |
 | `GET` | `/api/vms/{name}/logs?type=serial\|qemu` | Fetch last 150 lines of serial or QEMU logs |
@@ -149,9 +149,9 @@ Base URL: `http://127.0.0.1:17890` (CORS enabled). All JSON responses include `"
 | `GET` / `POST` | `/api/proxy/profiles` | List or save reusable direct/dual-hop proxy profiles |
 | `DELETE` | `/api/proxy/profiles/{name}` | Delete proxy profile |
 | `POST` | `/api/proxy/profiles/{name}/test` | End-to-end sing-box chain test returning latency, egress IP, country, org, and timezone |
-| `GET` / `PUT` | `/api/vms/{name}/proxy` | Inspect or atomically hot-switch VM proxy config (by `profile_name` or inline nodes) |
+| `GET` / `PUT` | `/api/vms/{name}/proxy` | Inspect or set VM proxy config (by `profile_name` or inline nodes); `PUT`/`POST` on a running or starting VM returns `409 Conflict` |
 | `POST` | `/api/vms/{name}/proxy/test` | Query external IP info from inside the VM |
-| `PUT` | `/api/vms/{name}/config` | Update VM config including dynamic guest resolution (`xrandr`) |
+| `PUT` | `/api/vms/{name}/config` | Update VM config including dynamic guest resolution (`xrandr`); while running/starting, changes to `timezone`/`locale`/`region_tag`/`cpus`/`memory_mb` return `409 Conflict` (display settings stay live) |
 | `POST` | `/api/vms/{name}/optimize-desktop` | Apply desktop guest performance optimizations |
 
 ### WebSocket Display Stream

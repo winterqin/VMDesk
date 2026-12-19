@@ -3,7 +3,7 @@ name: vmdesk
 description: >-
   Manage isolated Windows QEMU+WHPX Linux desktop workspaces, custom qcow2 base
   templates, per-VM gVisor+sing-box dual-layer proxies (direct exit, relay->exit,
-  and reusable proxy profiles with hot-switch and Kill Switch), host folder SFTP
+  and reusable proxy profiles with egress-matched timezone/locale on boot, runtime config lock, and Kill Switch), host folder SFTP
   mounts, and per-VM clipboard isolation via the `vmdesk` CLI (`--json`) or local
   Daemon API. Use whenever the user asks to create, start, stop, clone, inspect,
   run commands in, provision desktop for, commit templates from, mount folders to,
@@ -89,9 +89,11 @@ vmdesk proxy node add exit-a   --role exit  --type socks5 --server <EXIT_HOST>  
 vmdesk proxy profile add route-a --relay relay-gw --exit exit-a --json
 vmdesk proxy profile test route-a --json
 
-# Bind or live hot-switch a VM via profile (or inline --mode direct|relay --exit/--relay)
-# Atomically swaps sing-box outbound and forcefully closes all existing TCP/UDP connections
+# Bind a VM's route via profile (or inline --mode direct|relay --exit/--relay) while it is STOPPED.
+# Running or starting VMs are locked: proxy/identity/hardware edits return HTTP 409 — stop the VM first.
+# On each boot of a direct/relay VM, the daemon probes the real egress and auto-matches timezone/locale/region_tag.
 vmdesk proxy set sandbox-a --profile route-a --kill-switch=true --json
+vmdesk vm start sandbox-a --wait-ssh --json   # response carries exit_sync {matched, changed, persisted, ip, country, timezone, locale, region}
 ```
 
 **Mandatory verification after any proxy change**:
@@ -102,9 +104,13 @@ vmdesk proxy test sandbox-a --json
 ```
 
 Confirm:
-1. `gateway.active` is `true`, `gateway.kill_switch` is `true`, and `closed_old_connections` was reported on hot-switch.
+1. `gateway.active` is `true`, `gateway.kill_switch` is `true`; the `vm start` response (or `exit_sync_warning`) shows whether the pre-boot egress match succeeded and was persisted.
 2. `proxy test` returns the expected exit IP/metadata (never the host machine's IP).
 3. If `proxy test` fails while Kill Switch is enabled, traffic was safely dropped instead of leaking to the host—inspect `instances/<name>/singbox.log` and re-run `vmdesk proxy profile test <profile> --json`.
+
+**Runtime lock**: while a VM is running or starting, changing the proxy profile / exit IP / Kill Switch, timezone, locale, `region_tag`, CPU, or memory is rejected (`409 Conflict`). Only display settings stay live-editable. Never retry with a force flag—stop the VM, change the config, then start it again to re-run egress matching and Guest sync.
+
+**Auto-alignment requires the daemon**: pre-boot egress matching and Guest sync run inside `vmdesk daemon`. `vmdesk vm start` uses the daemon automatically when `/api/health` responds; if it falls back to the offline direct-start path, `exit_sync` is absent and identity stays as stored. Check `GET /api/health` (or start `vmdesk daemon`) before relying on auto-alignment.
 
 ### 4. Host Folder Mounts & Clipboard Policy
 

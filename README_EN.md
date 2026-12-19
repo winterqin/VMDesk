@@ -23,7 +23,7 @@
 ---
 
 > **Why VMDesk?**
-> Shared-kernel subsystems and containers share the host network stack and kernel surface. Browser-only sandboxes cannot run native desktop apps or AI Desktop clients. Traditional hypervisors are bloated and lack native per-VM transparent proxy routing, live connection purging, or AI-friendly automation.
+> Shared-kernel subsystems and containers share the host network stack and kernel surface. Browser-only sandboxes cannot run native desktop apps or AI Desktop clients. Traditional hypervisors are bloated and lack native per-VM transparent proxy routing, egress-consistent identity, or AI-friendly automation.
 > **VMDesk** combines **QEMU + WHPX**, a driverless per-VM **gVisor userspace L2 gateway + sing-box dual-hop proxy engine**, **copy-on-write `qcow2` golden templates**, **realistic hardware identity profiles**, and a **single-binary `--json` Go CLI**—letting you run multiple fully isolated Linux desktops with independent network exits side-by-side on Windows.
 
 <div align="center">
@@ -38,7 +38,7 @@
 
 - **True Hardware-Isolated Desktop VMs (`QEMU + WHPX`)**: Dedicated Linux kernels with automatic WHPX hardware acceleration detection (gracefully falling back to multi-threaded TCG if BIOS VT-x/AMD-V is off). Install any browser, IDE, AI Desktop app, or toolchain freely.
 - **Driverless Per-VM L2 Gateway & Dual-Hop Proxy**: Zero host virtual NIC drivers or admin routing-table hacks. Every VM attaches via QEMU `-netdev socket` to its own userspace **gVisor netstack** L2 stack and dedicated **sing-box** engine supporting **Direct Exit**, **Relay → Exit (`detour`)**, and reusable **Proxy Profiles** with real end-to-end latency & egress verification (`SOCKS5`, `HTTP(S)`, `Shadowsocks`, `VLESS`, `VMess`, `Trojan`, `Hysteria2`).
-- **Atomic Live Hot-Switch & Zero-Leak Guard**: Swapping proxy profiles atomically replaces the outbound engine and **force-closes all existing TCP/UDP connections** to eliminate mid-session route drift. Fail-closed **Kill Switch**, forced **remote proxy TCP DNS**, **L2 IPv6 drop**, and **host LAN blocking** are built into the gateway layer.
+- **Runtime Config Lock, Pre-Boot Egress Matching & Zero-Leak Guard**: Proxy route / exit IP, Kill Switch, timezone, locale, region tag, CPU and memory are **locked while a VM is running or starting** (`409 Conflict`), preventing mid-session IP drift. Before every boot the VM's own gateway probes the real egress IP and **auto-matches timezone / locale / region tag** to the exit's location, persisting them and idempotently syncing the Guest once SSH is up. Fail-closed **Kill Switch**, forced **remote proxy TCP DNS**, **L2 IPv6 drop**, and **host LAN blocking** are built into the gateway layer.
 - **Golden Image Factory (`qcow2` Copy-on-Write)**: Pure-Go ISO9660 `cloud-init` seed generation and SHA256-verified Ubuntu Cloud Image downloads. Spawn fresh isolated instances in seconds from read-only base images, provision XFCE4 desktops in one command, and freeze customized environments back into reusable templates via `commit-template`.
 - **Consistent Hardware Identity**: Each instance persists its own realistic hardware profile—Intel `e1000e` NIC with real vendor OUI MAC, consumer motherboard/BIOS/UUID SMBIOS data, standard AHCI SSD model, randomized `desktop-xxxxxx` hostname, and per-VM timezone & locale.
 - **Controlled Data Boundaries & AI-First Control Plane**: Single Go binary (`vmdesk.exe`) serving CLI (`--json` everywhere + built-in popup-free Go SSH), HTTP/WebSocket daemon, per-VM sandboxed SFTP host folder mounts, 3-tier token-isolated clipboard (`off` / `host-to-guest` / `bidirectional`), and an official [`skills/vmdesk/SKILL.md`](skills/vmdesk/SKILL.md).
@@ -48,7 +48,7 @@
 ## Use Cases
 
 - **Local AI Agent Desktop Sandboxes**: Give autonomous coding or computer-use agents full Linux desktops with real VM boundaries—install packages, browse, and run untrusted scripts safely, then wipe or re-clone from a clean template in seconds.
-- **Multi-Network & Cross-Region Verification**: Run concurrent desktops pinned to separate proxy profiles, remote DNS, and timezones to test geo-sensitive or multi-tenant web and desktop apps with zero cross-contamination.
+- **Multi-Network & Cross-Region Verification**: Run concurrent desktops bound to separate proxy profiles; each boot re-aligns timezone, locale, and region tag to the exit's location alongside remote DNS, so geo-sensitive or multi-tenant web and desktop apps see zero cross-contamination.
 - **Reusable Golden Image Workflows**: Pre-bake browsers, dev toolchains, and desktop apps once into a read-only `qcow2` template and spin up clean clones instantly.
 - **Zero-Pollution Security & QA Labs**: Inspect untrusted binaries or desktop clients inside isolated VMs with host-LAN blocking, read-only SFTP shares, and disabled/one-way clipboard controls.
 
@@ -60,7 +60,7 @@
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Isolated Linux kernel + arbitrary desktop apps | ✅ | ⚠️ Shared kernel | ⚠️ Headless by default | ❌ Browser only | ✅ |
 | Driverless per-VM L2 gateway + dual-hop proxy | ✅ Built-in | ❌ Shared stack | ❌ Guest env vars only | ⚠️ App-level only | ❌ Manual router VM |
-| Live hot-switch + old conn purge + Kill Switch | ✅ One-click / CLI | ❌ | ❌ | ⚠️ Stale sockets | ❌ |
+| Egress-matched identity (pre-boot tz/locale) + runtime lock + Kill Switch | ✅ Built-in | ❌ | ❌ | ⚠️ App-level only | ❌ |
 | Automated hardware identity (MAC / SMBIOS / SSD) | ✅ Default on | ❌ | ❌ | ⚠️ JS layer only | ❌ Manual config |
 | Portable bundle + instant `qcow2` template commit | ✅ | ⚠️ OS-coupled | ✅ | ✅ Profiles only | ⚠️ Heavy clones |
 | Native AI-first `--json` CLI + REST + Agent Skill | ✅ Native | ⚠️ Ad-hoc scripts | ⚠️ Basic CLI | ❌ | ❌ |
@@ -92,6 +92,7 @@ vmdesk vm create sandbox-b --image ubuntu-24.04 --cpus 4 --memory 4096 --tz Amer
 # Start and execute commands over built-in Go SSH
 vmdesk vm start sandbox-a --wait-ssh --json
 vmdesk --json vm exec sandbox-a -- "uname -a && hostnamectl --static"
+vmdesk vm stop sandbox-a --json
 
 # Define nodes + reusable dual-hop proxy profile and run end-to-end verification
 vmdesk proxy node add relay-gw --role relay --type socks5 --server <RELAY_HOST> --port <PORT> --user <USER> --pass <PASS> --json
@@ -99,8 +100,9 @@ vmdesk proxy node add exit-a   --role exit  --type socks5 --server <EXIT_HOST>  
 vmdesk proxy profile add route-a --relay relay-gw --exit exit-a --json
 vmdesk proxy profile test route-a --json
 
-# Live hot-switch with Kill Switch (purges all existing connections) & verify egress
+# Bind while stopped (locked at runtime); each boot probes the exit and aligns timezone/locale/region
 vmdesk proxy set sandbox-a --profile route-a --kill-switch=true --json
+vmdesk vm start sandbox-a --wait-ssh --json   # returns exit_sync: egress IP / country / timezone / locale / region
 vmdesk proxy test sandbox-a --json
 
 # Read-only host folder mount, one-way clipboard, and golden template commit

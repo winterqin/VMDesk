@@ -49,3 +49,16 @@
 - **状态**：已采纳
 - **背景**：单人高频提交 PR 时，若每次合入 `master` 都发一个带递增 build 号的正式 Release，会导致 GitHub Releases 列表膨胀且版本号混乱。
 - **决策**：合入 `master`（且非纯文档/运营改动）自动刷新单一滚动 `nightly` Prerelease；正式版本仅通过显式 `git tag vX.Y.Z` 或 `workflow_dispatch` 发布。
+
+## ADR-008：运行态锁定代理与身份配置，改为开机前按真实出口自动对齐时区 / 语言 / 地区
+
+- **状态**：已采纳（修订 ADR-002 中"运行中原子热切换"对外的产品表述）
+- **背景**：ADR-002 的网关层具备运行中原子替换出站并踢断旧连接的能力，但实际使用中"运行中换线路"意味着同一桌面会话内出口 IP / 国家发生跳变，极易触发账号风控；同时固定的时区 / Locale / 地区标签与出口所在地不一致，本身就是一组互相矛盾的身份指纹。两者都源于"网络身份可在任意时刻被改动"。
+- **决策**：
+  - **运行态硬锁**：VM 运行或启动中，Daemon 对代理线路 / 出口 IP / Kill Switch、系统时区、Locale、地区标签、CPU 与内存的修改一律返回 `409 Conflict`，CLI `vmdesk proxy set` 与桌面端同步锁定；仅显示设置保留实时调整。`netgw.HotSwitch` 作为网关层能力保留（含并发测试），但不再暴露于 API。
+  - **开机前出口对齐**：`direct` / `relay` 模式每次开机前，经**本 VM 自己的虚拟网关 Runner**（而非宿主机）真实探测出口 IP，按出口时区与 ISO-2 国家码自动匹配 `timezone` / `locale` / `region_tag` 并持久化到 `vm.json`；SSH 就绪后幂等同步进 Guest（`timedatectl`、`/etc/default/locale`、`/etc/profile.d/99-vmdesk-locale.sh`、`~/.vnc/xstartup`），仅在值实际变化时重启一次桌面会话。
+  - **`system` 模式不对齐**：系统直连使用宿主机真实网络，不应把宿主机所在地泄露进 VM 身份，故不探测、不自动匹配。
+- **注意**：
+  - 探测端点为 `ipinfo.io`（主）与 `ip-api.com`（备），**每个端点独占剩余预算的等分时间片**（总预算 8s），避免主端点黑洞挂起耗尽预算；国家码优先取 `countryCode`，`country` 仅在恰为两位 ASCII 字母时采纳，全名一律丢弃，防止把 "United States" 误当地区码持久化。
+  - 探测或落盘失败均**不阻断开机**，沿用已有配置并通过 `exit_sync_warning` 透出；启动失败时仅在新建成网关且 QEMU 确未运行时才清理网关，避免 WaitSSH 超时误拆运行中 VM 的网络栈。
+  - CLI 在 daemon 不在线时走离线直启路径，不经过开机前探测与 Guest 同步；需要自动对齐时必须经 daemon 启动。
