@@ -71,7 +71,25 @@ vmdesk vm logs <name> --type serial --tail 120 --json
 
 ---
 
-## 6. 提交 Issue 前推荐附带的信息
+## 6. 开机后时区 / 语言未按出口对齐，或运行中改配置返回 409
+
+**设计行为**：
+- `direct` / `relay` 模式的实例每次开机前都会经本 VM 的虚拟网关真实探测出口 IP，并按出口时区与 ISO-2 国家码自动匹配 `timezone` / `locale` / `region_tag`，写入 `instances/<name>/vm.json`；SSH 就绪后幂等同步进 Guest（`timedatectl`、`/etc/default/locale`、`/etc/profile.d/99-vmdesk-locale.sh`、`~/.vnc/xstartup`），仅在值变化时重启一次桌面会话。`system`（系统直连）模式不探测、不自动匹配。
+- 代理线路 / Kill Switch、时区、语言、地区标签与算力在运行或启动中一律返回 `409 Conflict`，属于预期锁定。
+
+**排查步骤**：
+1. 查看启动响应里是否返回 `exit_sync_warning`（探测失败或落盘失败会在此提示，配置保持原值不阻断开机）。
+2. 在宿主机确认线路本身可用：`vmdesk proxy profile test <profile> --json`；出口探测依赖 `ipinfo.io` 与备用 `ip-api.com`，出口节点被这两家拒绝时会回退为沿用已有配置。
+3. 若确需手动指定，请先 `vmdesk vm stop <name> --json`，再在客户端「设置」抽屉保存，或调用 REST API：
+   ```powershell
+   Invoke-RestMethod -Method Put -Uri http://127.0.0.1:17890/api/vms/<name>/config -ContentType 'application/json' `
+     -Body '{"timezone":"UTC","locale":"en_US.UTF-8","region_tag":"US"}'
+   ```
+4. 在 Guest 内核对实际值：`vmdesk --json vm exec <name> -- "timedatectl show -p Timezone --value; grep ^LANG= /etc/default/locale"`。
+
+---
+
+## 7. 提交 Issue 前推荐附带的信息
 
 请在提交 Bug Report 时提供（**切勿粘贴代理密码、节点密钥或 `config.json`**）：
 - `vmdesk doctor --json` 输出

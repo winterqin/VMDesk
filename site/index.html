@@ -159,7 +159,7 @@
                 <span class="deck-index mono">02</span>
                 <strong data-i18n="slide1.title">单机双跳代理与控制抽屉</strong>
               </div>
-              <p data-i18n="slide1.desc">右侧收纳每台 VM 独立的双跳代理热切换、Kill Switch 开关、独立 SFTP 目录挂载与剪贴板隔离策略，互不串扰。</p>
+              <p data-i18n="slide1.desc">右侧收纳每台 VM 独立的双跳代理出口对齐、Kill Switch 开关、独立 SFTP 目录挂载与剪贴板隔离策略，互不串扰。</p>
             </button>
 
             <button class="deck-card" type="button" data-slide="2">
@@ -183,7 +183,7 @@
             <span class="tech-chip">sing-box Dual-Hop</span>
             <span class="tech-chip">Proxy Profile E2E Test</span>
             <span class="tech-chip">Fail-Closed Kill Switch</span>
-            <span class="tech-chip">Atomic Hot-Switch</span>
+            <span class="tech-chip">Pre-Boot Egress Identity Match</span>
             <span class="tech-chip">qcow2 Copy-on-Write</span>
             <span class="tech-chip">Pure-Go ISO9660 cloud-init</span>
             <span class="tech-chip">Built-in Go SSH &amp; SFTP</span>
@@ -197,7 +197,7 @@
             <span class="tech-chip">sing-box Dual-Hop</span>
             <span class="tech-chip">Proxy Profile E2E Test</span>
             <span class="tech-chip">Fail-Closed Kill Switch</span>
-            <span class="tech-chip">Atomic Hot-Switch</span>
+            <span class="tech-chip">Pre-Boot Egress Identity Match</span>
             <span class="tech-chip">qcow2 Copy-on-Write</span>
             <span class="tech-chip">Pure-Go ISO9660 cloud-init</span>
             <span class="tech-chip">Built-in Go SSH &amp; SFTP</span>
@@ -283,7 +283,7 @@
           <div class="arch-controls" role="tablist" aria-label="Gateway Routing Modes">
             <button class="dark-pill active" data-mode="relay" role="tab" aria-selected="true" data-i18n="arch.modeRelay">双跳链式：中转 → 出口</button>
             <button class="dark-pill" data-mode="direct" role="tab" aria-selected="false" data-i18n="arch.modeDirect">单跳直连出口</button>
-            <button class="dark-pill" data-mode="killswitch" role="tab" aria-selected="false" data-i18n="arch.modeKS">原子热切换 + Kill Switch 熔断</button>
+            <button class="dark-pill" data-mode="killswitch" role="tab" aria-selected="false" data-i18n="arch.modeKS">开机前出口对齐 + Kill Switch 熔断</button>
           </div>
 
           <div class="arch-lanes" id="archLanes">
@@ -439,8 +439,8 @@
               <span data-i18n="pg.t3">端到端真实探测双跳线路延迟与出口</span>
             </button>
             <button class="pg-item" type="button" data-pg="hotswitch" role="tab" aria-selected="false">
-              <strong class="mono">vmdesk proxy set --profile</strong>
-              <span data-i18n="pg.t4">运行中原子热切并强制关闭旧连接</span>
+              <strong class="mono">vmdesk vm start --wait-ssh</strong>
+              <span data-i18n="pg.t4">关机绑定线路，开机前自动对齐出口时区/语言</span>
             </button>
             <button class="pg-item" type="button" data-pg="template" role="tab" aria-selected="false">
               <strong class="mono">vmdesk vm commit-template</strong>
@@ -646,7 +646,7 @@ Copy-Item -Recurse .\skills\vmdesk "$HOME\.gemini\config\skills\vmdesk"</code></
             <div class="rm-card rm-done">
               <span class="rm-state mono">STAGE 3 · DONE</span>
               <h4 data-i18n="rm3.t">L2 网关与双跳代理</h4>
-              <p data-i18n="rm3.d">每 VM 独立 gVisor + sing-box、Profile 端到端测速、原子热切换与 Kill Switch。</p>
+              <p data-i18n="rm3.d">每 VM 独立 gVisor + sing-box、Profile 端到端测速、开机前出口自动对齐与 Kill Switch。</p>
             </div>
             <div class="rm-card rm-next">
               <span class="rm-state mono">STAGE 4 · NEXT</span>

@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Pre-boot egress identity matching**: before each boot, `direct` / `relay` VMs probe the real egress IP through their own virtual gateway and auto-match `timezone`, `locale`, and `region_tag` (persisted to `vm.json`), then idempotently sync them into the Guest (`timedatectl`, `/etc/default/locale`, `/etc/profile.d/99-vmdesk-locale.sh`, `~/.vnc/xstartup`) once SSH is ready — restarting the desktop session only when something actually changed. `POST /api/vms/{name}/start` and `vmdesk vm start` now report `exit_sync` / `exit_sync_warning`.
 - Reusable **Proxy Profiles** (`vmdesk proxy profile add|list|remove|test`, `/api/proxy/profiles`, and Desktop Proxy Pool UI) with real end-to-end sing-box latency & egress verification.
 - Per-VM **Display & Performance Controls** (`DisplayConfig`, live `xrandr` fixed/auto resolution switching, VNC quality/scale controls, and one-click XFCE/Firefox performance optimization).
 - Unit tests covering `config`, `api` daemon handlers, `netgw` isolation & concurrency, and `proxy` outbound generation.
@@ -15,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - CI upgrades: docs/link/redline guard, Electron main/preload syntax verification, and race-detector-enabled Go test execution when `gcc` is available.
 
 ### Changed
+- **Runtime configuration lock (breaking)**: changing proxy profile / exit IP / Kill Switch, timezone, locale, `region_tag`, CPU, or memory now returns HTTP `409 Conflict` while a VM is running or starting, and `vmdesk proxy set` refuses with a clear message — live proxy hot-switching is no longer exposed (display settings stay live-editable). Bind the route while the VM is stopped; the next boot aligns timezone/locale/region automatically.
 - Split GitHub Releases into rolling `nightly` prereleases on `master` pushes and versioned official releases triggered by `v*.*.*` tags or manual dispatch.
 - Refreshed `docs/DESIGN.md` and `desktop/package.json` metadata to accurately reflect SFTP sharing and core isolation positioning.
 

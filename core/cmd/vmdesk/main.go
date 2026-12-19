@@ -305,19 +305,36 @@ func (c cliContext) cmdVM(args []string) error {
 				defer resp.Body.Close()
 				raw, _ := io.ReadAll(resp.Body)
 				var res struct {
-					OK      bool              `json:"ok"`
-					Error   string            `json:"error"`
-					Runtime *config.VMRuntime `json:"runtime"`
+					OK              bool              `json:"ok"`
+					Error           string            `json:"error"`
+					Runtime         *config.VMRuntime `json:"runtime"`
+					ExitSync        map[string]any   `json:"exit_sync"`
+					ExitSyncWarning string            `json:"exit_sync_warning"`
 				}
 				if json.Unmarshal(raw, &res) == nil {
 					if !res.OK {
 						return fmt.Errorf("%s", res.Error)
 					}
 					if c.jsonMode {
-						return c.printJSON(map[string]any{"ok": true, "runtime": res.Runtime})
+						out := map[string]any{"ok": true, "runtime": res.Runtime}
+						if res.ExitSync != nil {
+							out["exit_sync"] = res.ExitSync
+						}
+						if res.ExitSyncWarning != "" {
+							out["exit_sync_warning"] = res.ExitSyncWarning
+						}
+						return c.printJSON(out)
 					}
 					fmt.Printf("Started VM %q via daemon (pid=%d, accel=%s, ssh=127.0.0.1:%d, vnc=127.0.0.1:%d, desktop_vnc=127.0.0.1:%d)\n",
 						name, res.Runtime.PID, res.Runtime.AccelUsed, res.Runtime.SSHPort, res.Runtime.VNCPort, res.Runtime.DesktopVNC)
+					switch {
+					case res.ExitSyncWarning != "":
+						fmt.Printf("Warning: %s\n", res.ExitSyncWarning)
+					case res.ExitSync["matched"] == true:
+						fmt.Printf("Pre-boot exit match: ip=%v (%v %v) -> timezone=%v locale=%v region=%v changed=%v\n",
+							res.ExitSync["ip"], res.ExitSync["country"], res.ExitSync["city"], res.ExitSync["timezone"],
+							res.ExitSync["locale"], res.ExitSync["region"], res.ExitSync["changed"])
+					}
 					return nil
 				}
 			}
