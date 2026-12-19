@@ -37,7 +37,7 @@
 ## Core Engineering Highlights
 
 - **True Hardware-Isolated Desktop VMs (`QEMU + WHPX`)**: Dedicated Linux kernels with automatic WHPX hardware acceleration detection (gracefully falling back to multi-threaded TCG if BIOS VT-x/AMD-V is off). Install any browser, IDE, AI Desktop app, or toolchain freely.
-- **Driverless Per-VM L2 Gateway & Dual-Hop Proxy**: Zero host virtual NIC drivers or admin routing-table hacks. Every VM attaches via QEMU `-netdev socket` to its own userspace **gVisor netstack** L2 stack and dedicated **sing-box** engine supporting **Direct Exit**, **Relay → Exit (`detour`)**, and reusable **Proxy Profiles** with real end-to-end latency & egress verification (`SOCKS5`, `HTTP(S)`, `Shadowsocks`, `VLESS`, `VMess`, `Trojan`, `Hysteria2`).
+- **Driverless Per-VM L2 Gateway & Dual-Hop Proxy**: Zero host virtual NIC drivers or admin routing-table hacks. Every VM attaches via QEMU `-netdev socket` to its own userspace **gVisor netstack** L2 stack and dedicated **sing-box** engine supporting **Direct Exit**, **Relay → Exit (`detour`)**, and reusable **Proxy Profiles** with real end-to-end latency & egress verification (`SOCKS5`, `HTTP(S)`, `Shadowsocks`, `VLESS`, `VMess`, `Trojan`, `Hysteria2`). Nodes come from single share links (`vless://`, `vmess://`, `ss://`, `trojan://`, `hysteria2://`, …) or one-shot **subscription import** (Base64 link lists, Clash YAML, sing-box JSON; filters quota/expire pseudo-nodes, infers `region` from flag emoji and names).
 - **Runtime Config Lock, Pre-Boot Egress Matching & Zero-Leak Guard**: Proxy route / exit IP, Kill Switch, timezone, locale, region tag, CPU and memory are **locked while a VM is running or starting** (`409 Conflict`), preventing mid-session IP drift. Before every boot the VM's own gateway probes the real egress IP and **auto-matches timezone / locale / region tag** to the exit's location, persisting them and idempotently syncing the Guest once SSH is up. Fail-closed **Kill Switch**, forced **remote proxy TCP DNS**, **L2 IPv6 drop**, and **host LAN blocking** are built into the gateway layer.
 - **Golden Image Factory (`qcow2` Copy-on-Write)**: Pure-Go ISO9660 `cloud-init` seed generation and SHA256-verified Ubuntu Cloud Image downloads. Spawn fresh isolated instances in seconds from read-only base images, provision XFCE4 desktops in one command, and freeze customized environments back into reusable templates via `commit-template`.
 - **Consistent Hardware Identity**: Each instance persists its own realistic hardware profile—Intel `e1000e` NIC with real vendor OUI MAC, consumer motherboard/BIOS/UUID SMBIOS data, standard AHCI SSD model, randomized `desktop-xxxxxx` hostname, and per-VM timezone & locale.
@@ -97,6 +97,10 @@ vmdesk vm stop sandbox-a --json
 # Define nodes + reusable dual-hop proxy profile and run end-to-end verification
 vmdesk proxy node add relay-gw --role relay --type socks5 --server <RELAY_HOST> --port <PORT> --user <USER> --pass <PASS> --json
 vmdesk proxy node add exit-a   --role exit  --type socks5 --server <EXIT_HOST>  --port <PORT> --user <USER> --pass <PASS> --json
+# Or import a whole subscription (Base64 / Clash / sing-box). The URL carries an access token: keep it local, never commit or paste it into docs.
+vmdesk proxy import --url <SUBSCRIPTION_URL> --tag airport --dry-run --json   # preview first
+vmdesk proxy import --url <SUBSCRIPTION_URL> --tag airport --profiles --json   # persist (auto-create one direct profile per node)
+vmdesk proxy import --url <SUBSCRIPTION_URL> --tag airport --prune --json      # refresh later: update in place, drop vanished nodes (referenced ones are kept)
 vmdesk proxy profile add route-a --relay relay-gw --exit exit-a --json
 vmdesk proxy profile test route-a --json
 
@@ -142,5 +146,5 @@ pnpm install && pnpm dev
 ## Documentation, Roadmap & License
 
 - Architecture & Module Index: [docs/DESIGN.md](docs/DESIGN.md) · Decisions (ADR): [docs/DECISIONS.md](docs/DECISIONS.md) · Troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) · Changelog: [CHANGELOG.md](CHANGELOG.md)
-- Upcoming Stage 4 milestones (Remote SSH Host Management, per-VM WebSocket audio streaming, QMP memory snapshots, subscription batch import, and redacted diagnostic bundles) are tracked via [GitHub Issues](https://github.com/winterqin/VMDesk/issues).
+- Upcoming Stage 4 milestones (Remote SSH Host Management, per-VM WebSocket audio streaming, QMP memory snapshots, and redacted diagnostic bundles) are tracked via [GitHub Issues](https://github.com/winterqin/VMDesk/issues).
 - Licensed under [MIT](LICENSE). Star the repo if VMDesk is useful to your workflow!

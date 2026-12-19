@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -12,47 +12,10 @@ import {
   Server,
   CheckCircle2,
   AlertCircle,
+  Download,
+  Upload,
 } from 'lucide-react';
 import { api } from '../api.js';
-
-function parseProxyURL(raw) {
-  const s = raw.trim();
-  if (!s) return null;
-  try {
-    const normalized = /^[a-z0-9+.-]+:\/\//i.test(s) ? s : `socks5://${s}`;
-    const u = new URL(normalized);
-    const scheme = u.protocol.replace(':', '').toLowerCase();
-    const typeMap = {
-      socks: 'socks5',
-      socks5: 'socks5',
-      socks5h: 'socks5',
-      http: 'http',
-      https: 'http',
-      ss: 'shadowsocks',
-      vless: 'vless',
-      vmess: 'vmess',
-      trojan: 'trojan',
-      hysteria2: 'hysteria2',
-      hy2: 'hysteria2',
-    };
-    const type = typeMap[scheme] || 'socks5';
-    const hashName = decodeURIComponent((u.hash || '').replace(/^#/, '')).trim();
-    const safeName = (hashName || `${type}-${u.hostname.replace(/[^a-zA-Z0-9]/g, '')}`).slice(0, 28);
-    return {
-      name: safeName,
-      type,
-      server: u.hostname,
-      port: Number(u.port) || (type === 'http' ? 8080 : 1080),
-      username: decodeURIComponent(u.username || ''),
-      password: decodeURIComponent(u.password || ''),
-      uuid: type === 'vless' || type === 'vmess' ? decodeURIComponent(u.username || '') : '',
-      tls: scheme === 'https' || u.searchParams.get('security') === 'tls',
-      sni: u.searchParams.get('sni') || '',
-    };
-  } catch {
-    return null;
-  }
-}
 
 const EMPTY_NODE = {
   name: '',
@@ -84,6 +47,10 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
   const [showNodeForm, setShowNodeForm] = useState(false);
   const [quickUrl, setQuickUrl] = useState('');
   const [nodeFilter, setNodeFilter] = useState('all');
+  const [subUrl, setSubUrl] = useState('');
+  const [subTag, setSubTag] = useState('');
+  const [importing, setImporting] = useState(false);
+  const fileInputRef = useRef(null);
 
   const [profForm, setProfForm] = useState(EMPTY_PROFILE);
   const [showProfForm, setShowProfForm] = useState(false);
@@ -102,15 +69,47 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
     return role === nodeFilter || role === 'any';
   });
 
-  function handleQuickParse() {
-    const parsed = parseProxyURL(quickUrl);
-    if (!parsed) {
-      notify('未能识别链接格式，示例：socks5://user:pass@1.2.3.4:1080#exit-a');
-      return;
+  // 分享链接解析统一交给 daemon（支持 vless / vmess / ss / trojan / hysteria2 / socks5 / http 及 reality、ws、grpc 等高级参数）。
+  async function handleQuickParse() {
+    if (!quickUrl.trim()) return;
+    try {
+      const res = await api.parseProxyLink(quickUrl.trim());
+      const { role, created_at, extra, ...formFields } = res.node;
+      setNodeForm((prev) => ({ ...prev, ...formFields, extra: extra || undefined }));
+      setShowNodeForm(true);
+      notify(`已识别节点 "${formFields.name || formFields.server}" 并填入表单，请确认节点角色（中转/出口）后保存`);
+    } catch (err) {
+      notify(`识别失败: ${err.message}`);
     }
-    setNodeForm((prev) => ({ ...prev, ...parsed }));
-    setShowNodeForm(true);
-    notify('已自动识别并填入节点表单，请确认节点角色（中转/出口）后保存');
+  }
+
+  async function runSubscriptionImport(payload, label) {
+    setImporting(true);
+    try {
+      const res = await api.importProxySubscription(payload);
+      const s = res.summary || {};
+      const parts = [`新增 ${s.added?.length || 0}`, `更新 ${s.updated?.length || 0}`];
+      if (s.pruned?.length) parts.push(`清理 ${s.pruned.length}`);
+      const info = s.info_entries ? `，已过滤 ${s.info_entries} 条套餐信息` : '';
+      const skipped = s.skipped?.length ? `，跳过 ${s.skipped.length} 条不支持的条目` : '';
+      notify(`${label}完成：共 ${s.nodes?.length || 0} 个节点（${parts.join(' / ')}）${info}${skipped}`);
+      setSubUrl('');
+      await onRefresh();
+    } catch (err) {
+      notify(`${label}失败: ${err.message}`);
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  function handleImportFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => runSubscriptionImport({ content: String(reader.result || ''), tag: subTag.trim() }, '订阅文件导入');
+    reader.onerror = () => notify('读取订阅文件失败');
+    reader.readAsText(file);
   }
 
   async function handleSaveNode(e) {
@@ -468,17 +467,51 @@ export default function ProxyPoolView({ nodes, profiles, onRefresh, notify }) {
             </div>
           </div>
 
-          {/* 粘贴链接快速导入节点 */}
-          <div style={{ display: 'flex', gap: 8 }}>
+          {/* 粘贴链接快速识别 / 订阅批量导入（Base64 链接列表、Clash YAML、sing-box JSON 均可） */}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <input
               className="input mono"
-              placeholder="快捷导入节点：粘贴 socks5://user:pass@1.2.3.4:1080#exit-a 或 http://..."
+              style={{ flex: '2 1 280px' }}
+              placeholder="快捷识别节点：粘贴 vless:// vmess:// ss:// trojan:// hysteria2:// socks5:// 分享链接"
               value={quickUrl}
               onChange={(e) => setQuickUrl(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleQuickParse()}
             />
-            <button className="btn btn-sm" onClick={handleQuickParse}>
+            <button className="btn btn-sm" onClick={handleQuickParse} disabled={!quickUrl.trim()}>
               <Wand2 size={12} /> 识别填充
             </button>
+            <input
+              className="input mono"
+              style={{ flex: '2 1 280px' }}
+              placeholder="订阅导入：粘贴机场订阅链接（自动识别 Base64 / Clash / sing-box 格式）"
+              value={subUrl}
+              onChange={(e) => setSubUrl(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && subUrl.trim() && !importing && runSubscriptionImport({ url: subUrl.trim(), tag: subTag.trim() }, '订阅导入')}
+            />
+            <input
+              className="input"
+              style={{ flex: '0 1 140px' }}
+              placeholder="节点名前缀（可选）"
+              value={subTag}
+              onChange={(e) => setSubTag(e.target.value)}
+            />
+            <button
+              className="btn btn-sm"
+              disabled={importing || !subUrl.trim()}
+              onClick={() => runSubscriptionImport({ url: subUrl.trim(), tag: subTag.trim() }, '订阅导入')}
+            >
+              <Download size={12} /> {importing ? '导入中…' : '导入订阅'}
+            </button>
+            <button className="btn btn-sm btn-ghost" disabled={importing} onClick={() => fileInputRef.current?.click()}>
+              <Upload size={12} /> 导入文件
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".yaml,.yml,.json,.txt"
+              style={{ display: 'none' }}
+              onChange={handleImportFile}
+            />
           </div>
 
           {showNodeForm && (

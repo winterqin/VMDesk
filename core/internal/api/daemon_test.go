@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -144,6 +145,144 @@ func TestDaemonProxyNodesAndProfilesCRUD(t *testing.T) {
 	resp, out = doJSON(t, http.MethodDelete, ts.URL+"/api/proxy/profiles/route-a", nil)
 	if resp.StatusCode != 200 || out["removed"] != "route-a" {
 		t.Fatalf("delete profile failed (%d): %+v", resp.StatusCode, out)
+	}
+}
+
+func TestDaemonProxySubscriptionImportAndParse(t *testing.T) {
+	ts, p := newTestDaemonServer(t)
+
+	// 1. Parse a share link into a node draft without saving anything.
+	resp, out := doJSON(t, http.MethodPost, ts.URL+"/api/proxy/nodes/parse", map[string]any{
+		"link": "trojan://pw-1@node1.example.net:443?allowInsecure=1&sni=n1.example.net#%F0%9F%87%AD%F0%9F%87%B0-01",
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("parse link failed (%d): %+v", resp.StatusCode, out)
+	}
+	node := out["node"].(map[string]any)
+	if node["type"] != "trojan" || node["name"] != "🇭🇰-01" || node["server"] != "node1.example.net" {
+		t.Fatalf("unexpected parsed node: %+v", node)
+	}
+	gcfg, err := config.LoadGlobalConfig(p)
+	if err != nil {
+		t.Fatalf("LoadGlobalConfig: %v", err)
+	}
+	if len(gcfg.ProxyNodes) != 0 {
+		t.Fatalf("parse endpoint must not persist nodes: %+v", gcfg.ProxyNodes)
+	}
+
+	// 2. Unrecognized links are rejected with 400.
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/nodes/parse", map[string]any{"link": "ssr://nope"})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for unsupported link, got %d", resp.StatusCode)
+	}
+
+	// 3. Import pasted content (Base64 link list with info entries), tagged, with auto profiles.
+	lines := "trojan://pw-info@example.net:443#套餐到期：长期有效\n" +
+		"trojan://pw-2@node2.example.net:443?sni=n2.example.net#%F0%9F%87%B8%F0%9F%87%AC-SG-01\n" +
+		"trojan://pw-3@node3.example.net:443?sni=n3.example.net#JP-02\n"
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/subscription", map[string]any{
+		"content":  base64.StdEncoding.EncodeToString([]byte(lines)),
+		"tag":      "airport",
+		"profiles": true,
+		"note":     "pasted subscription",
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("subscription import failed (%d): %+v", resp.StatusCode, out)
+	}
+	summary := out["summary"].(map[string]any)
+	if added, _ := summary["added"].([]any); len(added) != 2 {
+		t.Fatalf("expected 2 added nodes, got %+v", summary["added"])
+	}
+	if summary["info_entries"].(float64) != 1 {
+		t.Fatalf("expected 1 filtered info entry, got %v", summary["info_entries"])
+	}
+	if created, _ := summary["profiles_created"].([]any); len(created) != 2 {
+		t.Fatalf("expected 2 auto profiles, got %+v", summary["profiles_created"])
+	}
+	gcfg, err = config.LoadGlobalConfig(p)
+	if err != nil {
+		t.Fatalf("LoadGlobalConfig after import: %v", err)
+	}
+	sg, ok := gcfg.ProxyNodes["airport-🇸🇬-SG-01"]
+	if !ok {
+		t.Fatalf("tagged node not persisted; nodes=%+v", gcfg.ProxyNodes)
+	}
+	if sg.Region != "SG" || sg.Note != "pasted subscription" || sg.Role != "exit" || sg.Password != "pw-2" {
+		t.Fatalf("unexpected imported node: %+v", sg)
+	}
+	jp := gcfg.ProxyNodes["airport-JP-02"]
+	if jp.Region != "JP" {
+		t.Fatalf("keyword region guess failed: %+v", jp)
+	}
+	if prof := gcfg.ProxyProfiles["airport-🇸🇬-SG-01"]; prof.Mode != "direct" || prof.ExitNode != "airport-🇸🇬-SG-01" {
+		t.Fatalf("auto profile not persisted: %+v", prof)
+	}
+
+	// 4. Refresh with prune: nodes referenced by auto profiles are kept, stale ones removed.
+	delete(gcfg.ProxyProfiles, "airport-🇸🇬-SG-01")
+	if err := config.SaveGlobalConfig(p, gcfg); err != nil {
+		t.Fatalf("SaveGlobalConfig: %v", err)
+	}
+	refresh := "trojan://pw-9@node9.example.net:443?sni=n9.example.net#JP-02\n"
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/subscription", map[string]any{
+		"content": refresh,
+		"tag":     "airport",
+		"prune":   true,
+	})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("subscription refresh failed (%d): %+v", resp.StatusCode, out)
+	}
+	summary = out["summary"].(map[string]any)
+	if pruned, _ := summary["pruned"].([]any); len(pruned) != 1 || pruned[0] != "airport-🇸🇬-SG-01" {
+		t.Fatalf("expected stale node pruned, got %+v", summary["pruned"])
+	}
+	if updated, _ := summary["updated"].([]any); len(updated) != 1 || updated[0] != "airport-JP-02" {
+		t.Fatalf("expected existing node refreshed, got %+v", summary["updated"])
+	}
+
+	// 5. Validation: both url and content, or neither, must be rejected.
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/subscription", map[string]any{"url": "http://x", "content": "y"})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 when both url and content are set, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/subscription", map[string]any{})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 when neither url nor content is set, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/subscription", map[string]any{"content": "<html>login</html>"})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for HTML body, got %d", resp.StatusCode)
+	}
+}
+
+func TestDaemonProxySubscriptionFetchesURL(t *testing.T) {
+	ts, p := newTestDaemonServer(t)
+	var gotUA string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		_, _ = w.Write([]byte("trojan://pw-u@nodeu.example.net:443?sni=nu.example.net#US-01\n"))
+	}))
+	defer upstream.Close()
+
+	resp, out := doJSON(t, http.MethodPost, ts.URL+"/api/proxy/subscription", map[string]any{"url": upstream.URL + "/sub?token=SECRET"})
+	if resp.StatusCode != 200 || out["ok"] != true {
+		t.Fatalf("url import failed (%d): %+v", resp.StatusCode, out)
+	}
+	if gotUA != "clash.meta/1.19.0" {
+		t.Fatalf("unexpected UA sent upstream: %q", gotUA)
+	}
+	gcfg, err := config.LoadGlobalConfig(p)
+	if err != nil {
+		t.Fatalf("LoadGlobalConfig: %v", err)
+	}
+	if n := gcfg.ProxyNodes["US-01"]; n.Region != "US" || n.Type != "trojan" {
+		t.Fatalf("url-imported node not persisted correctly: %+v", n)
+	}
+
+	// Upstream failures become 502 and never echo the subscription URL/token.
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/proxy/subscription", map[string]any{"url": "http://127.0.0.1:1/sub?token=SECRET"})
+	if resp.StatusCode != 502 {
+		t.Fatalf("expected 502 for unreachable upstream, got %d", resp.StatusCode)
 	}
 }
 

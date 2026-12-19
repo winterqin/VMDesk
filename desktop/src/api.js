@@ -75,6 +75,10 @@ export const api = {
     }),
   // 底层节点库
   listProxyNodes: () => req('/api/proxy/nodes'),
+  parseProxyLink: (link) =>
+    req('/api/proxy/nodes/parse', { method: 'POST', body: JSON.stringify({ link }) }),
+  importProxySubscription: (payload) =>
+    req('/api/proxy/subscription', { method: 'POST', body: JSON.stringify(payload) }),
   saveProxyNode: (node) =>
     req('/api/proxy/nodes', { method: 'POST', body: JSON.stringify(node) }),
   removeProxyNode: (name) =>

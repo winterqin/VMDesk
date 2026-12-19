@@ -125,6 +125,7 @@ func printHelp() {
   vmdesk mount list|add|remove <name> ...
   vmdesk clipboard set <name> --mode off|host-to-guest|bidirectional
   vmdesk proxy node add|list|remove ...
+  vmdesk proxy import (--url <https://...> | --file <path|->) [--tag <tag>] [--prune] [--profiles] [--role exit|relay|any] [--region US] [--note ...] [--dry-run]
   vmdesk proxy profile add|list|remove|test <name> ...
   vmdesk proxy set <name> [--profile <profile>] [--mode system|direct|relay] [--exit <node>] [--relay <node>] [--kill-switch=true]
   vmdesk proxy status <name>
@@ -675,11 +676,13 @@ func (c cliContext) cmdClipboard(args []string) error {
 
 func (c cliContext) cmdProxy(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: vmdesk proxy node|profile|set|status|test ...")
+		return fmt.Errorf("usage: vmdesk proxy node|import|profile|set|status|test ...")
 	}
 	switch args[0] {
 	case "node":
 		return c.cmdProxyNode(args[1:])
+	case "import":
+		return c.cmdProxyImport(args[1:])
 	case "profile":
 		return c.cmdProxyProfile(args[1:])
 	case "set":
@@ -907,6 +910,106 @@ func (c cliContext) cmdProxyNode(args []string) error {
 	default:
 		return fmt.Errorf("unknown proxy node subcommand %q", args[0])
 	}
+}
+
+// cmdProxyImport 批量导入订阅（Base64 链接列表 / Clash YAML / sing-box JSON）或分享链接文本。
+func (c cliContext) cmdProxyImport(args []string) error {
+	fs := flag.NewFlagSet("proxy import", flag.ContinueOnError)
+	subURL := fs.String("url", "", "subscription url (http/https)")
+	file := fs.String("file", "", "local file with subscription content, or '-' for stdin")
+	userAgent := fs.String("user-agent", proxy.SubscriptionUserAgent, "User-Agent used to fetch the subscription (airports pick Clash YAML / sing-box JSON / base64 links by UA)")
+	tag := fs.String("tag", "", "optional node name prefix '<tag>-' that keeps one subscription grouped")
+	prune := fs.Bool("prune", false, "remove stale '<tag>-' nodes missing from this fetch (requires --tag; nodes referenced by profiles or VMs are kept)")
+	profiles := fs.Bool("profiles", false, "create a direct-mode profile for each imported node")
+	role := fs.String("role", "", "force node role: exit|relay|any (default exit)")
+	region := fs.String("region", "", "force region tag for all nodes, e.g. US (default: guessed from node names)")
+	note := fs.String("note", "", "note for newly imported nodes")
+	dryRun := fs.Bool("dry-run", false, "parse and preview without saving")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if (*subURL == "") == (*file == "") {
+		return fmt.Errorf("usage: vmdesk proxy import (--url <https://...> | --file <path|->) [--tag <tag>] [--prune] [--profiles] [--role exit|relay|any] [--region US] [--note ...] [--user-agent <ua>] [--dry-run]")
+	}
+
+	var (
+		body   []byte
+		source string
+		err    error
+	)
+	switch {
+	case *subURL != "":
+		source = "url"
+		body, err = proxy.FetchSubscription(*subURL, 30*time.Second, *userAgent)
+	case *file == "-":
+		source = "stdin"
+		body, err = io.ReadAll(os.Stdin)
+	default:
+		source = "file"
+		body, err = os.ReadFile(*file)
+	}
+	if err != nil {
+		return err
+	}
+	parsed, err := proxy.ParseSubscription(body)
+	if err != nil {
+		if parsed == nil {
+			return err
+		}
+		return fmt.Errorf("%w (skipped %d unsupported entries, %d info entries)", err, len(parsed.Skipped), parsed.InfoEntries)
+	}
+	gcfg, err := config.LoadGlobalConfig(c.paths)
+	if err != nil {
+		return err
+	}
+	summary, err := proxy.ApplyImportedNodes(gcfg, qemu.ListVMConfigs(c.paths), parsed, proxy.ImportOptions{
+		Role:     *role,
+		Tag:      *tag,
+		Region:   *region,
+		Note:     *note,
+		Prune:    *prune,
+		Profiles: *profiles,
+	})
+	if err != nil {
+		return err
+	}
+	if !*dryRun {
+		if err := config.SaveGlobalConfig(c.paths, gcfg); err != nil {
+			return err
+		}
+	}
+	if c.jsonMode {
+		return c.printJSON(map[string]any{"ok": true, "dry_run": *dryRun, "source": source, "summary": summary})
+	}
+
+	verb := "Imported"
+	if *dryRun {
+		verb = "Would import"
+	}
+	fmt.Printf("%s %d nodes (added %d, updated %d, skipped %d unsupported, %d info entries)\n",
+		verb, len(summary.Nodes), len(summary.Added), len(summary.Updated), len(parsed.Skipped), parsed.InfoEntries)
+	if len(parsed.Skipped) > 0 {
+		fmt.Printf("  skipped entries: %s\n", strings.Join(parsed.Skipped, ", "))
+	}
+	if len(summary.Pruned) > 0 {
+		fmt.Printf("  pruned %d stale nodes: %s\n", len(summary.Pruned), strings.Join(summary.Pruned, ", "))
+	}
+	if len(summary.PruneKept) > 0 {
+		fmt.Printf("  kept %d referenced nodes: %s\n", len(summary.PruneKept), strings.Join(summary.PruneKept, ", "))
+	}
+	if len(summary.ProfilesCreated) > 0 {
+		fmt.Printf("  created %d direct profiles\n", len(summary.ProfilesCreated))
+	}
+	if *dryRun {
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "NAME\tTYPE\tSERVER:PORT\tREGION")
+		for _, n := range summary.Nodes {
+			fmt.Fprintf(tw, "%s\t%s\t%s:%d\t%s\n", n.Name, n.Type, n.Server, n.Port, n.Region)
+		}
+		return tw.Flush()
+	}
+	fmt.Println(`Next: vmdesk proxy node list --json | vmdesk proxy profile test <profile> | vmdesk proxy set <vm> --profile <profile>`)
+	return nil
 }
 
 func (c cliContext) cmdProxyProfile(args []string) error {

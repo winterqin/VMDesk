@@ -83,6 +83,17 @@ vmdesk proxy node add <node-name> `
   [--tls] [--sni <sni>] [--region <tag>] --json
 vmdesk proxy node remove <node-name> --json
 
+# Batch-import a subscription URL, a local file, or stdin ('-'). Body auto-detected as Base64 share-link list / Clash YAML / sing-box JSON.
+# Share links: vless:// vmess:// ss:// trojan:// hysteria2:// socks5:// http(s):// — Reality/uTLS/WS/gRPC/flow/obfs mapped into node `extra`.
+# --tag <tag>    prefix node names with "<tag>-" so one subscription stays grouped
+# --prune        (needs --tag) drop "<tag>-" nodes missing from this fetch; nodes referenced by profiles or VMs are kept (prune_kept)
+# --profiles     create a direct-mode profile per imported node
+# --role/--region/--note  override role (exit|relay|any) / region tag / note; region is otherwise guessed from flag emoji + names
+# --user-agent   default clash.meta/1.19.0 (airports pick format by UA); --dry-run previews without saving
+# Never echo the subscription URL (it carries an access token) in logs, notes, or replies.
+vmdesk proxy import --url <SUBSCRIPTION_URL> [--tag <tag>] [--prune] [--profiles] [--role exit|relay|any] [--region <tag>] [--note <text>] [--user-agent <ua>] [--dry-run] --json
+vmdesk proxy import --file <path|-> [--tag <tag>] ... --json
+
 # Compose and end-to-end test reusable proxy profiles (direct or relay -> exit)
 vmdesk proxy profile list --json
 vmdesk proxy profile add <profile-name> --exit <exit-node> [--relay <relay-node>] [--region <tag>] [--note <text>] --json
@@ -145,6 +156,8 @@ Base URL: `http://127.0.0.1:17890` (CORS enabled). All JSON responses include `"
 | `PUT` | `/api/vms/{name}/clipboard/mode` | Switch mode (`off`, `host-to-guest`, `bidirectional`) |
 | `GET` / `POST` | `/api/proxy/nodes` | List or save proxy node definitions |
 | `DELETE` | `/api/proxy/nodes/{name}` | Delete proxy node |
+| `POST` | `/api/proxy/nodes/parse` | Parse one share link (`{"link": "..."}`) into a node draft without saving |
+| `POST` | `/api/proxy/subscription` | Batch import: `{"url" \| "content", "tag", "prune", "profiles", "role", "region", "note", "user_agent"}` → `summary {added, updated, pruned, prune_kept, profiles_created, skipped, info_entries, nodes}`; upstream failures return `502` |
 | `POST` | `/api/proxy/nodes/{name}/ping` | Measure TCP reachability and latency (`latency_ms`) to node |
 | `GET` / `POST` | `/api/proxy/profiles` | List or save reusable direct/dual-hop proxy profiles |
 | `DELETE` | `/api/proxy/profiles/{name}` | Delete proxy profile |
